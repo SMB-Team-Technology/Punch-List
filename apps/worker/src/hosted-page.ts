@@ -182,7 +182,7 @@ const app = new Hono<Env>();
 
 const refuse = (c: Context<Env>, object?: R2ObjectBody): Response => {
   void object?.body.cancel();
-  return c.text('Open this page through its MarkLayer link', 403);
+  return c.text('Open this page through its Punch List link', 403);
 };
 
 app.get('/h/*', async (c) => {
