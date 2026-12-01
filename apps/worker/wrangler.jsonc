@@ -18,12 +18,12 @@
     // "none": an unmatched path still falls through to the Worker, which is
     // what keeps the `proxy.all('*')` catch-all reachable.
     "not_found_handling": "none",
-    // Only the dynamic surface runs the Worker first. Everything else — the 37
-    // prerendered marketing pages from apps/site, plus the SPA bundle — is
+    // Only the dynamic surface and the marketing pages (for Markdown negotiation)
+    // run the Worker first. Everything else — the SPA bundle, fonts, images — is
     // served straight from the asset layer without a Worker invocation.
     //
-    // This list is load-bearing: `true` would send /vs/* through Hono, where
-    // the proxy catch-all would try to fetch them as remote URLs.
+    // This list is load-bearing: `true` would send every asset through Hono, where
+    // anything without a route falls into the proxy catch-all as a remote URL.
     "run_worker_first": [
       "/", // SPA shell, plus `Accept: text/markdown` negotiation and Link headers
       "/s/*", // shared annotation pages (injects dynamic OG tags)
@@ -40,10 +40,16 @@
       "/.well-known/*",
       "/f", // anonymous PDF upload — `/f/*` does not match the bare path
       "/f/*", // and retrieval of one
+      "/h/*", // an uploaded HTML page, rendered for the viewer's frame
       "/auth/*", // magic-link sign-in
       "/app", // dashboard shell (app.html)
       "/app/*", // and its client-routed sub-paths, which have no asset of their own
-      "/integrations/*" // the Slack app's OAuth and Events endpoints
+      "/integrations/*", // the Slack app's OAuth and Events endpoints
+      // apps/site's pages, for `Accept: text/markdown` (src/site-pages.ts). Mirrors
+      // routes.json `pages` + `trees`; src/site-pages.test.ts fails on drift.
+      "/help",
+      "/mcp",
+      "/privacy"
     ]
   },
   // Secrets, set with `wrangler secret put <NAME>` — deliberately not `vars`,
@@ -90,6 +96,13 @@
       "simple": { "limit": 30, "period": 60 }
     },
     {
+      // POST /f?kind=html|zip per client IP: a page is rendered, a zip is inflated and written
+      // file by file. Approximate and per location like the rest; the exact cap is UPLOAD_BUDGET.
+      "name": "SITE_UPLOAD_LIMITER",
+      "namespace_id": "4277",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
       // Top-level page fetches and renders per client IP: GET /proxy, /s/:id/page.json and an
       // uncached /og/page.png. A viewer fetches one page per navigation; /px/* assets are not counted.
       "name": "FETCH_LIMITER",
@@ -124,6 +137,11 @@
       {
         "name": "ANNOTATION_ROOM",
         "class_name": "AnnotationRoom"
+      },
+      {
+        // One instance: the day's ledger of bytes and objects written to FILE_BUCKET (src/upload-budget.ts).
+        "name": "UPLOAD_BUDGET",
+        "class_name": "UploadBudget"
       }
     ]
   },
@@ -154,7 +172,15 @@
     "TEAM_EMAIL_DOMAINS": "smbteam.com",
     // Where outbound links and the OG base point. Production's; a local run sets
     // APP_ORIGIN=http://localhost:5173 in .dev.vars, which overrides this.
-    "APP_ORIGIN": "https://feedback.smbteam.com"
+    "APP_ORIGIN": "https://feedback.smbteam.com",
+    // What all uploads together may write to FILE_BUCKET per UTC day: 2GB, and 50,000 objects
+    // (each a billed R2 Class A operation). Exact, unlike the per-IP limiters above. 0 pauses uploads.
+    "UPLOAD_DAILY_BYTES": 2147483648,
+    "UPLOAD_DAILY_PUTS": 50000,
+    // Pages' and zips' share of that (POST /f?kind=html|zip, and preview html): 500MB and 10,000
+    // objects, so one sender of valid zips cannot spend the day every screenshot and voice note needs.
+    "UPLOAD_DAILY_SITE_BYTES": 524288000,
+    "UPLOAD_DAILY_SITE_PUTS": 10000
     // MAIL_PROVIDER ("cloudflare" | "resend" | "console") pins the mailer and is
     // deliberately unset: with no pin, `mailerFor` takes the EMAIL binding above,
     // and a dev run with no binding falls to the console so the link prints in
@@ -170,6 +196,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["AnnotationRoom"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["UploadBudget"]
     }
   ]
 }

@@ -388,7 +388,13 @@ api.openapi(getAnnotation, async (c) => {
 /** Documents the request; `SharePreviewInput` from agent-tools is what validates it, shared with the MCP tool. */
 const PreviewBody = z
   .object({
-    url: z.string().openapi({ format: 'uri', description: 'Absolute http(s) URL of the page to review' }),
+    url: z
+      .string()
+      .optional()
+      .openapi({ format: 'uri', description: 'Absolute http(s) URL of the page to review. This or `html`.' }),
+    html: z.string().optional().openapi({
+      description: 'Source of a self-contained HTML page to host for the review, when there is no URL. This or `url`.',
+    }),
     title: z.string().openapi({ description: 'What this is, shown to reviewers' }),
     repo: z.string().optional(),
     branch: z.string().optional(),
@@ -448,7 +454,7 @@ api.openapi(createPreview, async (c) => {
     return c.json({ error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') }, 400);
   }
   const created = await createPreviewRoom({
-    db: c.env.DB,
+    env: c.env,
     request: parsed.data,
     agentId: agentIdentityFrom(body.agent),
     origin: new URL(c.req.url).origin,
@@ -456,7 +462,11 @@ api.openapi(createPreview, async (c) => {
     id,
   });
   if ('error' in created) return c.json({ error: created.error }, created.taken ? 409 : 400);
-  captureServer(c.env, c.executionCtx, 'preview_shared', { versioned: created.previous !== null });
+  captureServer(c.env, c.executionCtx, 'preview_shared', {
+    versioned: created.previous !== null,
+    from: parsed.data.html === undefined ? 'url' : 'html',
+    transport: 'rest',
+  });
   return c.json(created, 200);
 });
 

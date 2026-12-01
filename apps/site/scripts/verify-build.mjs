@@ -8,6 +8,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseHTML } from 'linkedom';
 
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), '../dist');
 
@@ -198,8 +199,13 @@ const workerFirst = [
   ...(wrangler.match(/"run_worker_first"\s*:\s*\[([^\]]*)\]/)?.[1] ?? '').matchAll(/"([^"]+)"/g),
 ].map(([, entry]) => entry);
 if (workerFirst.length === 0) errors.push('wrangler.jsonc: could not read assets.run_worker_first');
-const WORKER_EXACT = new Set(workerFirst.filter((e) => !e.endsWith('/*')));
-const WORKER_PREFIXES = workerFirst.filter((e) => e.endsWith('/*')).map((e) => e.slice(0, -1));
+// The site's own routes run the Worker first too (Markdown negotiation), but their
+// pages live in dist, so a link to one must still resolve here.
+const siteRoutes = JSON.parse(await readFile(resolve(SITE, 'src/data/routes.json'), 'utf8'));
+const sitePatterns = new Set([...siteRoutes.pages, ...siteRoutes.trees.map((t) => `${t}/*`)]);
+const dynamic = workerFirst.filter((e) => !sitePatterns.has(e));
+const WORKER_EXACT = new Set(dynamic.filter((e) => !e.endsWith('/*')));
+const WORKER_PREFIXES = dynamic.filter((e) => e.endsWith('/*')).map((e) => e.slice(0, -1));
 // "/" is worker-first, so the bare origin is skipped; it resolves anyway.
 for (const [rel, text] of agentText) {
   if (!rel.startsWith('dist/')) continue;
@@ -247,6 +253,20 @@ for (const page of served) {
   if (WORKER_EXACT.has(page) || WORKER_PREFIXES.some((p) => page.startsWith(p))) continue;
   const covered = cacheRules.some((r) => (r.endsWith('/*') ? page.startsWith(r.slice(0, -1)) : r === page));
   if (!covered) errors.push(`${page}: no Cache-Control rule; add it to src/data/routes.json`);
+}
+
+// 14. No word runs into an inline element. Astro's compressHTML drops a line break
+//     between text and a tag, so `at\n<a>` ships as "atmarklayer.app"; write `at{' '}`.
+const INLINE = 'a:not(.ml-anchor), code, strong, em, kbd, b, i, abbr, time';
+for (const file of htmlFiles) {
+  const { document } = parseHTML(await readFile(join(DIST, file), 'utf8'));
+  for (const el of document.querySelectorAll(`main :is(${INLINE}), footer :is(${INLINE})`)) {
+    const before = el.previousSibling?.nodeType === 3 ? el.previousSibling.textContent : '';
+    const after = el.nextSibling?.nodeType === 3 ? el.nextSibling.textContent : '';
+    if (/[\p{L}\p{N}.,:;!?)]$/u.test(before) || /^[\p{L}\p{N}(]/u.test(after)) {
+      errors.push(`${file}: no space around <${el.tagName.toLowerCase()}>${el.textContent.slice(0, 40)}`);
+    }
+  }
 }
 
 if (errors.length) {

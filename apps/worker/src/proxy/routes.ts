@@ -1,6 +1,7 @@
 import { parseFetchableUrl } from '@marklayer/types/net';
 import type { Context, HonoRequest } from 'hono';
 import { Hono } from 'hono/tiny';
+import { isClaudeAppUrl } from '../../shared/claude-app';
 import { PROXY_ERRORS } from '../../shared/proxy-errors';
 import { requestMayStartBoards } from '../auth/team';
 import type { Env } from '../env';
@@ -12,7 +13,12 @@ import { mayProxyHost } from './gate';
 import { injectedHead } from './inject';
 import { parsePxPath, pxTarget } from './px-path';
 import { isolateBreaker, type RelayBreaker, relayConfig, relaySubResource } from './relay';
-import { pageRewriter, rewriteCssUrls } from './rewrite';
+import { pageRewriter, proxyRouting, rewriteCssUrls } from './rewrite';
+
+/** Fetch time (relay fallback included) for the network panel; Workers clocks only advance across I/O. */
+function serverTiming({ start, desc }: { start: number; desc: string }): string {
+  return `fetch;dur=${Date.now() - start};desc="${desc}"`;
+}
 
 /** The shared gate's failure reasons, in the proxy's own error vocabulary. */
 const URL_ERRORS = {
@@ -73,6 +79,11 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
     if (await overRateLimit({ limiter: c.env.FETCH_LIMITER, req: c.req }))
       return c.text(PROXY_ERRORS.tooManyRequests.message, 429);
 
+    if (isClaudeAppUrl(gate.url)) {
+      captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: PROXY_ERRORS.claudeApp.label });
+      return c.text(PROXY_ERRORS.claudeApp.message, 422);
+    }
+
     const fetchStart = Date.now();
     try {
       const resp = await fetchPage({ url, env: c.env, breaker });
@@ -129,8 +140,9 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
       }
 
       const baseUrl = new URL(resp.finalUrl);
-      const inject = injectedHead({ resp, baseUrl, selfOrigin: reqUrl.origin, env: c.env });
-      const rewriter = pageRewriter({ baseUrl, selfOrigin: reqUrl.origin, inject });
+      const routing = proxyRouting({ baseUrl, selfOrigin: reqUrl.origin });
+      const inject = injectedHead({ resp, routing, selfOrigin: reqUrl.origin, env: c.env });
+      const rewriter = pageRewriter({ inject, routing });
 
       const headers = new Headers();
       headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -139,6 +151,7 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
       // frames a proxied page (viewer, compare, device overview, all same-origin); the posts above
       // name that origin, and this keeps another site from embedding the proxy as an open relay.
       headers.set('Content-Security-Policy', "frame-ancestors 'self'");
+      headers.set('Server-Timing', serverTiming({ start: fetchStart, desc: resp.via }));
 
       if (resp.challenged) {
         captureServer(c.env, c.executionCtx, 'proxy_render_failed', {
@@ -192,6 +205,7 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
       return c.text(message, 400);
     }
 
+    const fetchStart = Date.now();
     try {
       const direct = await upstreamRequest({
         url: targetUrl,
@@ -226,6 +240,8 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
       headers.set('Access-Control-Allow-Origin', '*');
       headers.set('Access-Control-Expose-Headers', '*');
       headers.set('Cache-Control', resp.headers.get('cache-control') || 'public, max-age=3600');
+      const via = resp === direct ? `direct ${direct.headers.get('cf-cache-status') ?? ''}`.trim() : 'relay';
+      headers.set('Server-Timing', serverTiming({ start: fetchStart, desc: via }));
 
       if (ct.includes('text/css')) {
         const px = `${reqUrl.origin}/px/${pxTarget(gate.url)}`;
