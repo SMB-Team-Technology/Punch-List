@@ -23,8 +23,17 @@ link takes `Authorization: Bearer <password>`. The endpoint is bound to its room
 so `marklayer_connect_room` is the one tool it does not have.
 
 A room's `url` is not always a webpage. It can be a PDF or an image, served from
-`/f/{id}`. Annotations on one record the page they were made on rather than a CSS
-selector, and the `inspect` kind never appears there.
+`/f/{id}`. `marklayer_read_page` has nothing to read there, and the `inspect` kind
+never appears. Comments and areas have no `target`; each carries
+`pageAnchor: { page, x, y }` instead: the 1-based page (an image is one page) and a
+point as fractions of its width and height, the pin of a comment or the top-left
+corner of an area. To see what was marked, fetch the file and look around
+`x × width, y × height` on that page. Ignore `position` and `rect`: they are viewer
+pixels and shift with the reviewer's zoom. A mark dropped beside or between pages
+snaps to the nearest one, so read the text first when the point lands on empty space.
+
+Selections have no `pageAnchor`. On a PDF a selection does carry a `target` from
+the text layer, but it can go stale after a zoom, so go by its `text`.
 
 Each annotation carries a `kind` (comment | area | selection | inspect) and, where
 the human marked an element, a `target` block with the CSS selector + markdown.

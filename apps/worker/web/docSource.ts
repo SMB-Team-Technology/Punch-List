@@ -1,4 +1,4 @@
-import { antHash, isUploadPath } from '@marklayer/brand/links';
+import { antHash, hostedEntryPath, isHostedPagePath, isUploadPath, parseHostedPath } from '@marklayer/brand/links';
 
 /**
  * What the viewer's iframe points at. An upload is already a file on this
@@ -7,8 +7,18 @@ import { antHash, isUploadPath } from '@marklayer/brand/links';
  * which redirects to the same viewer if what comes back is a PDF or an image.
  */
 export function frameSrc({ url }: { url: string }): string {
+  // An uploaded page is already rendered for the frame on this origin.
+  if (isHostedPagePath(url)) return url;
   const route = isUploadPath(url) ? '/doc' : '/proxy';
   return `${route}?url=${encodeURIComponent(url)}`;
+}
+
+/** Where a link clicked in the frame leads: one between a zip's pages arrives absolute, and is kept as its `/h/` path. */
+export function linkTarget({ url, origin }: { url: string; origin: string }): string {
+  if (!URL.canParse(url)) return url;
+  const target = new URL(url);
+  const hosted = target.origin === origin ? parseHostedPath(target.pathname) : null;
+  return hosted ? hostedEntryPath(hosted) : url;
 }
 
 /**

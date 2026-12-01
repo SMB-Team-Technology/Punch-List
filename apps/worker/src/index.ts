@@ -7,6 +7,7 @@ import { api } from './api';
 import { auth } from './auth';
 import { scheduled } from './cron';
 import type { Env } from './env';
+import { hostedPageRoutes } from './hosted-page';
 import { slackRoutes } from './integrations/slack-routes';
 import { ogRoutes } from './og-routes';
 import { relayToPosthog } from './posthog-relay';
@@ -14,9 +15,11 @@ import { proxy } from './proxy';
 import { rooms } from './rooms';
 import { sharePages } from './share-pages';
 import { shellResponse } from './shell';
+import { sitePages } from './site-pages';
 import { uploadRoutes } from './upload-routes';
 
 export { AnnotationRoom } from './annotation-room';
+export { UploadBudget } from './upload-budget-object';
 
 const app = new Hono<Env>();
 
@@ -49,10 +52,12 @@ app.route('/', ogRoutes);
 app.route('/', rooms);
 
 app.route('/', uploadRoutes);
+app.route('/', hostedPageRoutes);
 
 app.all(`${RELAY_PREFIX}/*`, (c) => relayToPosthog({ req: c.req.raw, host: c.env.POSTHOG_HOST, ctx: c.executionCtx }));
 
 app.route('/', agentSurface);
+app.route('/', sitePages);
 
 app.route('/auth', auth);
 

@@ -3,7 +3,7 @@
   "name": "io.github.thevrus/marklayer",
   "title": "MarkLayer",
   "description": "Work visual annotations on a live webpage: watch, acknowledge, resolve, reply, or leave your own.",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "websiteUrl": "https://marklayer.app",
   "repository": {
     "url": "https://github.com/thevrus/MarkLayer",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "marklayer-mcp",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -45,8 +45,9 @@
         {
           "type": "named",
           "name": "--readonly",
-          "description": "Read and watch only: every tool that changes the room is refused, even on a link that allows edits.",
-          "isRequired": false
+          "description": "Read and watch only: every tool that changes the room is refused.",
+          "isRequired": false,
+          "format": "boolean"
         }
       ],
       "environmentVariables": [
@@ -67,7 +68,7 @@
         },
         {
           "name": "MARKLAYER_READONLY",
-          "description": "Set to 1 for the same as --readonly.",
+          "description": "Set to 1 to connect read-only, same as --readonly.",
           "isRequired": false
         },
         {

@@ -11,30 +11,40 @@ import {
   type ToolSpec,
   toolsFor,
 } from '@marklayer/agent-tools';
+import { parseHostedPath } from '@marklayer/brand/links';
 import { agentBrand, agentPresence } from '@marklayer/types/agents';
 import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { nanoid } from 'nanoid';
 import { z } from 'zod/mini';
 import { TEAM_ONLY, type TeamEnv, teamGated } from './auth/team';
 import type { Env, WaitUntil } from './env';
+import { readHostedPage } from './hosted-page';
 import { outlinePage } from './page-outline';
 import { captureServer } from './posthog';
 import { createPreviewRoom } from './preview';
 import { fetchPage, type RelaySettings } from './proxy';
 import type { RoomStub } from './room-stub';
 
+/** An uploaded page is read from storage; anything else goes through the proxy. */
+type PageSettings = RelaySettings & Pick<Env['Bindings'], 'FILE_BUCKET'>;
+
 /**
  * Read a page through the proxy's own path, so it inherits the SSRF guard and the
  * fixed-IP relay a WAF-blocked host needs: why this is not a fetch from wherever an agent runs.
  */
-async function readPage({ url, env }: { url: string; env: RelaySettings }): Promise<PageReading | null> {
+async function readPage({ url, env }: { url: string; env: PageSettings }): Promise<PageReading | null> {
+  const hosted = parseHostedPath(url);
+  if (hosted) {
+    const object = await readHostedPage({ env, ...hosted });
+    return object ? outlinePage({ html: await object.text(), url }) : null;
+  }
   const page = await fetchPage({ url, env });
   if (!page.stream || page.status >= 400 || !page.contentType.includes('html')) return null;
   return outlinePage({ html: await new Response(page.stream).text(), url: page.finalUrl });
 }
 
 /** The page a room annotates, for a caller that has not loaded the room. */
-export async function readRoomPage({ stub, env }: { stub: RoomStub; env: RelaySettings }): Promise<PageReading | null> {
+export async function readRoomPage({ stub, env }: { stub: RoomStub; env: PageSettings }): Promise<PageReading | null> {
   const { url } = await stub.snapshot();
   return url ? readPage({ url, env }) : null;
 }
@@ -55,7 +65,7 @@ async function loadRoom({
   roomId: string;
   agentId: string;
   session: string;
-  env: RelaySettings;
+  env: PageSettings;
   readOnly: boolean;
 }): Promise<RoomCore> {
   const peer = agentPresence({ agentId, session });
@@ -181,7 +191,7 @@ export async function handleMcpRequest({
   roomId: string;
   apiBase: string;
   agentId: string;
-  env: RelaySettings & TeamEnv & Pick<Env['Bindings'], 'DB' | 'POSTHOG_KEY' | 'POSTHOG_HOST'>;
+  env: PageSettings & TeamEnv & Pick<Env['Bindings'], 'DB' | 'UPLOAD_BUDGET' | 'POSTHOG_KEY' | 'POSTHOG_HOST'>;
   ctx: WaitUntil;
 }): Promise<Response> {
   const { session, minted } = await mcpSession(request);
@@ -195,17 +205,25 @@ export async function handleMcpRequest({
     // The endpoint stays bound to this room, so a new preview is opened beside it
     // and chained to it when repo and branch match.
     // An agent carries no session, so where starting rooms is the team's alone it cannot open one.
-    createPreview: async (req) =>
-      teamGated(env)
-        ? { error: TEAM_ONLY }
-        : createPreviewRoom({
-            db: env.DB,
-            request: req,
-            agentId,
-            origin: apiBase,
-            headers: request.headers,
-            fallbackPrevious: roomId,
-          }),
+    createPreview: async (req) => {
+      if (teamGated(env)) return { error: TEAM_ONLY };
+      const created = await createPreviewRoom({
+        env,
+        request: req,
+        agentId,
+        origin: apiBase,
+        headers: request.headers,
+        fallbackPrevious: roomId,
+      });
+      if (!('error' in created)) {
+        captureServer(env, ctx, 'preview_shared', {
+          versioned: created.previous !== null,
+          from: req.html === undefined ? 'url' : 'html',
+          transport: 'http',
+        });
+      }
+      return created;
+    },
     // Name, outcome and time only: arguments and results carry room ids, page URLs and comment text.
     onToolCall: (call) => captureServer(env, ctx, 'mcp_tool_called', call),
   });

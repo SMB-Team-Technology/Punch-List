@@ -9,8 +9,10 @@
  */
 
 import {
+  HTML_CONTENT_TYPE,
   isAudioType,
   isVideoType,
+  MAX_HTML_BYTES,
   MAX_VIDEO_BYTES,
   MAX_VOICE_BYTES,
   UPLOAD_FORMATS,
@@ -27,11 +29,31 @@ const sniffAmong = (formats: UploadFormat[], bytes: Uint8Array): string | undefi
 const NON_VIDEO_FORMATS = UPLOAD_FORMATS.filter((format) => !isVideoType(format.contentType));
 const VIDEO_FORMATS = UPLOAD_FORMATS.filter((format) => isVideoType(format.contentType));
 
-/** `POST /f`'s verdict on a body: the type to store it as, or the status to refuse it with. */
-export type UploadVerdict = { contentType: string } | { status: 413 | 415; message: string };
+/** Why an upload was turned away, as the status and text `POST /f` answers with. */
+export type Refusal = { status: 413 | 415 | 422 | 503; message: string };
+
+/** `POST /f`'s verdict on a body: the type to store it as, or why it is refused. */
+export type UploadVerdict = { contentType: string } | Refusal;
+
+/**
+ * A page's bytes, or why they are not one: UTF-8 text that opens with markup. Loose on purpose,
+ * since an artifact may be a bare fragment; what it must not be is a binary renamed `.html`.
+ */
+export function classifyHtml(bytes: Uint8Array): UploadVerdict {
+  if (bytes.byteLength > MAX_HTML_BYTES) return { status: 413, message: 'Page too large' };
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return { status: 415, message: 'Not a UTF-8 HTML file' };
+  }
+  if (text.includes('\0') || !text.trimStart().startsWith('<')) return { status: 415, message: 'Not an HTML file' };
+  return { contentType: HTML_CONTENT_TYPE };
+}
 
 /** `kind=video` is the caller's word that a WebM/MP4 is a camera or screen clip rather than a voice note. */
 export function classifyUpload({ bytes, kind }: { bytes: Uint8Array; kind?: string }): UploadVerdict {
+  if (kind === 'html') return classifyHtml(bytes);
   if (kind === 'video') {
     const contentType = sniffAmong(VIDEO_FORMATS, bytes);
     if (!contentType) return { status: 415, message: 'Not a video recording' };
@@ -48,7 +70,7 @@ export function classifyUpload({ bytes, kind }: { bytes: Uint8Array; kind?: stri
 }
 
 /** A refusal, or which bytes go to the model: the stored upload's own, or the request body's. */
-export type TranscriptionSource = 'stored' | 'body' | { status: 413 | 415; message: string };
+export type TranscriptionSource = 'stored' | 'body' | Refusal;
 
 /**
  * What `POST /f/:id/transcribe` feeds the paid model: a voice note's own bytes, or for a video
@@ -81,7 +103,7 @@ export async function readCapped({
 }: {
   stream: ReadableStream<Uint8Array> | null;
   cap: number;
-}): Promise<Uint8Array | null> {
+}): Promise<Uint8Array<ArrayBuffer> | null> {
   if (!stream) return new Uint8Array(0);
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -141,3 +163,44 @@ export function resolveRange({ header, size }: { header: string; size: number })
 }
 
 export type ByteSpan = { start: number; end: number };
+
+/** What `rangedGet` found: the object (and the span it holds, for a `Range`), nothing, or a range to answer 416. */
+export type RangedObject =
+  | { kind: 'found'; object: R2ObjectBody; span?: ByteSpan }
+  | { kind: 'missing' }
+  | { kind: 'unsatisfiable'; size: number };
+
+/** One object, or the part of it a `Range` header asks for. */
+export async function rangedGet({
+  bucket,
+  key,
+  header,
+}: {
+  bucket: R2Bucket;
+  key: string;
+  header: string | undefined;
+}): Promise<RangedObject> {
+  let span: ByteSpan | undefined;
+  if (header !== undefined) {
+    // R2 throws on a range it cannot satisfy, so the size is asked first.
+    const head = await bucket.head(key);
+    if (!head) return { kind: 'missing' };
+    span = resolveRange({ header, size: head.size });
+    if (!span) return { kind: 'unsatisfiable', size: head.size };
+  }
+  const object = await bucket.get(
+    key,
+    span ? { range: { offset: span.start, length: span.end - span.start + 1 } } : undefined,
+  );
+  return object ? { kind: 'found', object, span } : { kind: 'missing' };
+}
+
+/** The headers a 206 adds for `span` of an object `size` bytes long. */
+export const spanHeaders = ({ span, size }: { span: ByteSpan; size: number }): Record<string, string> => ({
+  'Content-Range': `bytes ${span.start}-${span.end}/${size}`,
+  'Content-Length': String(span.end - span.start + 1),
+});
+
+/** A `Range` past the end, malformed, or asking for several parts. */
+export const unsatisfiable = (size: number): Response =>
+  new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
