@@ -143,7 +143,8 @@ function FooterLink({ href, children }: { href: string; children: ComponentChild
 
 /** The front door: start a list from a site's address, and a short account of what happens next. */
 export function Landing() {
-  // Null until the session answers; the form shows meanwhile, since the server refuses a create either way.
+  // Null until the session answers. The start form waits for a yes: shown meanwhile, it would take a dropped
+  // file from anyone. An unreadable answer counts as a no.
   const canStart = useSignal<boolean | null>(null);
   const signedIn = useSignal(false);
   useEffect(() => {
@@ -151,12 +152,14 @@ export function Landing() {
       .then((res) => res.json())
       .then((json) => {
         const parsed = sessionResponseSchema.safeParse(json);
-        canStart.value = parsed.success ? (parsed.data.canStartBoards ?? true) : null;
+        canStart.value = parsed.success && parsed.data.canStartBoards === true;
         signedIn.value = parsed.success && parsed.data.user !== null;
       })
-      .catch(() => undefined);
+      .catch(() => {
+        canStart.value = false;
+      });
   }, []);
-  const teamOnly = canStart.value === false;
+  const mayStart = canStart.value === true;
 
   return (
     <div class="ml-force-light min-h-screen bg-ml-bg font-ui text-ml-navy">
@@ -179,7 +182,7 @@ export function Landing() {
             <a href="/app" class={NAV_LINK_CLS}>
               {signedIn.value ? 'My lists' : 'Team sign in'}
             </a>
-            {!teamOnly && (
+            {mayStart && (
               <button
                 type="button"
                 onClick={focusStart}
@@ -206,7 +209,13 @@ export function Landing() {
                 Click anywhere on your new site and tell us what needs fixing. Every note lands on your team's list, and
                 you watch each one get checked off.
               </p>
-              {teamOnly ? <TeamOnly /> : <StartSource />}
+              {canStart.value === null ? (
+                <div class="mt-9 h-[104px]" aria-hidden="true" />
+              ) : mayStart ? (
+                <StartSource />
+              ) : (
+                <TeamOnly />
+              )}
               <p class="mt-5 mb-0 flex flex-wrap gap-x-5 gap-y-1 text-ui text-white/70">
                 <span>No account</span>
                 <span>Nothing to install</span>
@@ -233,14 +242,14 @@ export function Landing() {
           ))}
         </ol>
         <div class="mt-12 flex flex-wrap items-center gap-x-6 gap-y-3">
-          {teamOnly ? (
-            <a href="/app" class={PILL_CLS}>
-              Team sign in
-            </a>
-          ) : (
+          {mayStart ? (
             <button type="button" onClick={focusStart} class={cn(PILL_CLS, 'cursor-pointer border-none')}>
               Start a list
             </button>
+          ) : (
+            <a href="/app" class={PILL_CLS}>
+              Team sign in
+            </a>
           )}
           <a href="/help" class="text-ui-lg font-medium text-ml-navy underline underline-offset-4">
             Read the help page
