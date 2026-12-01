@@ -47,23 +47,9 @@
       "/integrations/*", // the Slack app's OAuth and Events endpoints
       // apps/site's pages, for `Accept: text/markdown` (src/site-pages.ts). Mirrors
       // routes.json `pages` + `trees`; src/site-pages.test.ts fails on drift.
-      "/features",
-      "/compare",
-      "/alternatives",
-      "/use-cases",
-      "/guides",
-      "/changelog",
-      "/pricing",
+      "/help",
       "/mcp",
-      "/website-feedback-statistics",
-      "/about",
-      "/support",
-      "/privacy",
-      "/vs/*",
-      "/for/*",
-      "/alternatives/*",
-      "/guides/*",
-      "/changelog/*"
+      "/privacy"
     ]
   },
   // Secrets, set with `wrangler secret put <NAME>` — deliberately not `vars`,

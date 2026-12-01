@@ -7,7 +7,6 @@ import { historyGuardScript } from './history';
 import { keysScript } from './keys';
 import { linksScript } from './links';
 import { readyScript } from './ready';
-import { redirectGuardScript } from './redirect-guard';
 import { scrollBridgeScript } from './scroll-bridge';
 
 /**
@@ -30,7 +29,6 @@ export function injectedHead({
     errorRelayScript(selfOrigin),
     historyGuardScript(),
     linksScript({ selfOrigin }),
-    redirectGuardScript({ selfOrigin, origin: baseUrl.origin }),
     scrollBridgeScript({ selfOrigin }),
     keysScript({ selfOrigin }),
     blockedNotice({ resp, env, selfOrigin }),

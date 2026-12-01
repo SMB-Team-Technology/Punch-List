@@ -2,6 +2,7 @@ import { hostedFilePath, hostedPagePath } from '@marklayer/brand/links';
 import { CHALLENGE_PATH } from './challenge';
 import { decodeAttr, encodeAttr } from './html-attr';
 import { fetchShimScript, hostedFetchShimScript } from './inject/fetch-shim';
+import { redirectGuardScript } from './inject/redirect-guard';
 import { hostedStampScript, stampScript } from './inject/stamp';
 import { pxTarget } from './px-path';
 
@@ -69,6 +70,8 @@ export function proxyRouting({ baseUrl, selfOrigin }: { baseUrl: URL; selfOrigin
       stampScript({ origPath: baseUrl.pathname + baseUrl.search }),
       fetchShimScript({ selfOrigin, baseUrl }),
       `<base href="${origin}/">`,
+      // Proxied pages only: it maps a stray root-relative redirect back onto the target origin.
+      redirectGuardScript({ selfOrigin, origin }),
     ].join(''),
     url,
     css: (css) => rewriteCssUrls({ css, px }),
