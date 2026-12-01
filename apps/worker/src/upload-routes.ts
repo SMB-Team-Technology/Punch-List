@@ -9,6 +9,7 @@ import {
 } from '@marklayer/types/uploads';
 import { cors } from 'hono/cors';
 import { Hono } from 'hono/tiny';
+import { requestMayStartBoards, TEAM_ONLY } from './auth/team';
 import { toBase64 } from './encoding';
 import type { Env } from './env';
 import { storeUpload } from './hosted-page';
@@ -42,6 +43,14 @@ app.post('/f', async (c) => {
   // A page or a zip is rendered or unpacked, so those answer to a tighter limit of their own.
   const limiter = kind === 'html' || kind === 'zip' ? c.env.SITE_UPLOAD_LIMITER : c.env.UPLOAD_LIMITER;
   if (await overRateLimit({ limiter, req: c.req })) return c.text('Too many requests', 429);
+  // A page or a zip is a list's whole document and renders on our own origin, so only the team
+  // may put one up. A comment's attachments (images, voice, video) never send either kind.
+  if (
+    (kind === 'html' || kind === 'zip') &&
+    !(await requestMayStartBoards({ env: c.env, cookie: c.req.header('cookie') }))
+  ) {
+    return c.text(TEAM_ONLY, 403);
+  }
   if (!c.req.raw.body) return c.text('Empty body', 400);
   const cap = kind === 'video' ? MAX_VIDEO_BYTES : kind === 'zip' ? MAX_ZIP_BYTES : MAX_UPLOAD_BYTES;
   const body = await readCapped({ stream: c.req.raw.body, cap });

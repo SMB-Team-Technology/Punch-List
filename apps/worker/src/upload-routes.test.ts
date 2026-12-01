@@ -174,3 +174,55 @@ describe('zip caps against headers that lie', () => {
     expect(keys).toHaveLength(1);
   });
 });
+
+describe('who may upload a page or a zip', () => {
+  const GATED = { TEAM_EMAIL_DOMAINS: 'smbteam.com' };
+  const now = Math.floor(Date.now() / 1000);
+  const session = (email: string) => ({ id: 'u1', email, last_seen_at: now, expires_at: now + 1000 });
+  const send = ({ kind, body, db, cookie }: { kind?: string; body: BodyInit; db: unknown; cookie?: string }) => {
+    const { bucket, keys } = storage();
+    const env = fakeEnv({ ...GATED, FILE_BUCKET: bucket, DB: db as D1Database });
+    const res = uploadRoutes.request(
+      `/f${kind ? `?kind=${kind}` : ''}`,
+      { method: 'POST', body, headers: cookie ? { Cookie: cookie } : {} },
+      env,
+      new FakeExecutionContext(),
+    );
+    return { res, keys };
+  };
+
+  test('refuses a page from someone signed out, before storing anything', async () => {
+    const { res, keys } = send({ kind: 'html', body: PAGE, db: fakeDb() });
+    expect((await res).status).toBe(403);
+    expect(keys).toEqual([]);
+  });
+
+  test('refuses a zip from someone signed in outside the team', async () => {
+    const zip = await buildZip([{ name: 'index.html', data: PAGE }]);
+    const { res, keys } = send({
+      kind: 'zip',
+      body: zip,
+      db: fakeDb({ firstQueue: [session('client@gmail.com')] }),
+      cookie: 'ml_session=t',
+    });
+    expect((await res).status).toBe(403);
+    expect(keys).toEqual([]);
+  });
+
+  test('takes a page from a signed-in team member', async () => {
+    const { res, keys } = send({
+      kind: 'html',
+      body: PAGE,
+      db: fakeDb({ firstQueue: [session('pm@smbteam.com')] }),
+      cookie: 'ml_session=t',
+    });
+    expect((await res).status).toBe(200);
+    expect(keys).toHaveLength(1);
+  });
+
+  test("still takes a client's image attachment with no sign-in", async () => {
+    const { res, keys } = send({ body: PNG, db: fakeDb() });
+    expect((await res).status).toBe(200);
+    expect(keys).toHaveLength(1);
+  });
+});
