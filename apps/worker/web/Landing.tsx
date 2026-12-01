@@ -5,7 +5,7 @@ import { ArrowUpRight, Check } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { sessionResponseSchema } from '../shared/accounts';
-import { navigateTo, withScheme } from './projects';
+import { focusStart, StartSource } from './landing/StartSource';
 import { Logo } from './shared';
 
 const CMS_URL = 'https://cms.smbteam.com';
@@ -36,43 +36,6 @@ const SAMPLE_ITEMS = [
   { text: 'Phone should be our intake line', done: false },
   { text: 'Footer hours say Sunday', done: true },
 ];
-
-function focusStart() {
-  const input = document.getElementById('start');
-  if (!(input instanceof HTMLInputElement)) return;
-  input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  input.focus({ preventScroll: true });
-}
-
-function StartForm() {
-  return (
-    <form
-      class="mt-9 flex w-full max-w-[480px] flex-col gap-3 sm:flex-row"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const el = e.currentTarget.elements.namedItem('url');
-        if (!(el instanceof HTMLInputElement)) return;
-        const input = el.value.trim();
-        if (input) navigateTo({ url: withScheme(input), source: 'hero_form' });
-      }}
-    >
-      {/* 16px `text-base`, not the ui step: iOS Safari zooms a focused field under 16px. */}
-      <input
-        id="start"
-        name="url"
-        type="text"
-        inputMode="url"
-        autocomplete="url"
-        aria-label="Website address"
-        placeholder="Paste your site's address"
-        class="h-12 w-full min-w-0 rounded-full border-none bg-white sm:flex-1 px-5 text-base text-ml-navy outline-none placeholder:text-ml-navy/55 focus-visible:ring-2 focus-visible:ring-ml-green"
-      />
-      <button type="submit" class={cn(PILL_CLS, 'cursor-pointer border-none')}>
-        Start a list
-      </button>
-    </form>
-  );
-}
 
 /** In place of the form for anyone not signed in on the team: a client only ever needs the link they were sent. */
 function TeamOnly() {
@@ -243,7 +206,7 @@ export function Landing() {
                 Click anywhere on your new site and tell us what needs fixing. Every note lands on your team's list, and
                 you watch each one get checked off.
               </p>
-              {teamOnly ? <TeamOnly /> : <StartForm />}
+              {teamOnly ? <TeamOnly /> : <StartSource />}
               <p class="mt-5 mb-0 flex flex-wrap gap-x-5 gap-y-1 text-ui text-white/70">
                 <span>No account</span>
                 <span>Nothing to install</span>

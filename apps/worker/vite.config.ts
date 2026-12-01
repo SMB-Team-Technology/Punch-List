@@ -67,7 +67,8 @@ export default defineConfig({
     // which `turbo run dev` starts alongside this server.
     proxy: {
       [`^/(${sitePaths})$`]: SITE_DEV_SERVER,
-      [`^/(${siteTrees})(/.*)?$`]: SITE_DEV_SERVER,
+      // With no trees the pattern would be `^/()(/.*)?$`, which matches `/` and sends the landing page to Astro.
+      ...(siteTrees ? { [`^/(${siteTrees})(/.*)?$`]: SITE_DEV_SERVER } : {}),
       // The webfonts live in apps/site/public too; without this :5173 renders every face as its Arial fallback.
       '^/fonts/': SITE_DEV_SERVER,
     },
