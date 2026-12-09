@@ -242,7 +242,7 @@ function LinkRow({ link }: { link: OwnedLink }) {
   // A site row names the site; one page's path would misdescribe it.
   const path = link.site ? '' : pathOf(link.url);
   return (
-    <li class="px-4 py-3.5 transition-colors duration-150 hover:bg-(--ds-gray-alpha-100)">
+    <li class="px-4 py-3.5 transition-colors duration-ml-fast hover:bg-(--ds-gray-alpha-100)">
       {/* `group` sits on the title row, not the <li>: hovering a toggle in the
           settings panel below should not underline the link above it. */}
       {/* Wraps: on a phone the actions drop under the title rather than squeezing it to a dozen characters. */}

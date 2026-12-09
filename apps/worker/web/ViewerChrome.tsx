@@ -5,7 +5,7 @@ import { AvatarGroup } from '@ext/components/AvatarGroup';
 import { IdentityCard } from '@ext/components/IdentityCard';
 import { Tooltip } from '@ext/components/Tooltip';
 import { geist } from '@ext/lib/geist';
-import { cycleTheme, theme } from '@ext/lib/prefs';
+import { theme } from '@ext/lib/prefs';
 import { peerCount, peers } from '@ext/lib/presence';
 import { connected } from '@ext/lib/realtime';
 import { copyText } from '@ext/lib/toasts';
@@ -24,10 +24,7 @@ import {
   MessageSquare,
   Mic,
   MicOff,
-  MonitorCog,
   MonitorPlay,
-  Moon,
-  Sun,
   Video,
   VideoOff,
 } from 'lucide-preact';
@@ -41,6 +38,7 @@ import { type PreviewInfo, previewInfo } from './review';
 import { isClient, signedIn } from './role';
 import { SharePopover } from './SharePopover';
 import { DEVICE_ICONS, homeLinkProps, Logo } from './shared';
+import { switchTheme, THEMES } from './theme-ui';
 import { onFollowScroll, presenting, setPresenting, showAnnotationPanel, showInfoPanel } from './ui-state';
 import { cssScale, deviceMode, deviceOverview, isReadonly, viewerZoom } from './viewer-state';
 import { toggleMute, videoActive, voiceActive, voiceMuted } from './voiceSignals';
@@ -59,11 +57,14 @@ export function BarButton({
   onClick,
   on,
   disabled,
+  tipNamesAction,
 }: {
   icon: ComponentChildren;
   tip: string;
   onClick: () => void;
   on?: boolean;
+  /** The tip already says what a press does ("Mute"), so a pressed state would contradict it. */
+  tipNamesAction?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -72,6 +73,7 @@ export function BarButton({
       onClick={onClick}
       disabled={disabled}
       aria-label={tip}
+      aria-pressed={tipNamesAction ? undefined : on}
       class={cn(geist.ctl, on ? geist.ctlOn : geist.ctlIdle, disabled && 'opacity-50 pointer-events-none')}
     >
       {icon}
@@ -86,7 +88,7 @@ function BrandLink() {
       {...homeLinkProps(signedIn.value)}
       class={cn(
         'flex items-center gap-1.5 h-8 px-2 rounded-md no-underline shrink-0 cursor-pointer',
-        'hover:bg-(--ds-gray-alpha-100) transition-colors duration-150',
+        'hover:bg-(--ds-gray-alpha-100) transition-colors duration-ml-fast',
       )}
     >
       <Logo size={20} />
@@ -108,7 +110,7 @@ function UrlField() {
         <Link
           size={14}
           strokeWidth={1.5}
-          class="text-(--ds-gray-900) shrink-0 cursor-pointer hover:text-(--ds-gray-1000) transition-colors duration-150"
+          class="text-(--ds-gray-900) shrink-0 cursor-pointer hover:text-(--ds-gray-1000) transition-colors duration-ml-fast"
           aria-label="Copy URL"
           onClick={() => copyText(pageUrl.value, 'URL copied')}
         />
@@ -200,7 +202,7 @@ function ZoomFill({ notch }: { notch: number }) {
     <span
       aria-hidden="true"
       class={cn(
-        'absolute top-0 h-full rounded-full bg-(--ds-gray-700) transition-colors duration-150',
+        'absolute top-0 h-full rounded-full bg-(--ds-gray-700) transition-colors duration-ml-fast',
         'group-hover:bg-(--ds-gray-900) group-data-dragging:bg-(--ds-gray-900)',
       )}
       style={{
@@ -280,7 +282,7 @@ function ZoomControl() {
         >
           <Slider.Track
             className={cn(
-              'h-1 w-full rounded-full bg-(--ds-gray-alpha-400) transition-colors duration-150',
+              'h-1 w-full rounded-full bg-(--ds-gray-alpha-400) transition-colors duration-ml-fast',
               'group-hover:bg-(--ds-gray-alpha-500) group-data-dragging:bg-(--ds-gray-alpha-500)',
             )}
           >
@@ -368,6 +370,7 @@ function InCallControls() {
         }
         tip={voiceMuted.value ? 'Unmute' : 'Mute'}
         on={!voiceMuted.value}
+        tipNamesAction
         onClick={toggleMute}
       />
       <BarButton
@@ -380,6 +383,7 @@ function InCallControls() {
         }
         tip={videoActive.value ? 'Turn off camera' : 'Turn on camera'}
         on={videoActive.value}
+        tipNamesAction
         onClick={() => {
           videoActive.value = !videoActive.value;
           capture('camera_toggled', { on: videoActive.value });
@@ -450,6 +454,7 @@ function PresentButton() {
       icon={<MonitorPlay size={16} strokeWidth={1.5} aria-hidden="true" />}
       tip={on ? 'Stop presenting' : 'Present to everyone'}
       on={on}
+      tipNamesAction
       onClick={() => {
         setPresenting(!on);
         capture('presenting_toggled', { on: !on });
@@ -458,23 +463,13 @@ function PresentButton() {
   );
 }
 
-/** One lookup rather than two parallel ternaries, so a theme cannot gain an icon without a name. */
-const THEMES = {
-  system: { Icon: MonitorCog, label: 'System' },
-  dark: { Icon: Moon, label: 'Dark' },
-  light: { Icon: Sun, label: 'Light' },
-};
-
 function ThemeButton() {
   const { Icon, label } = THEMES[theme.value];
   return (
     <BarButton
       icon={<Icon size={16} strokeWidth={1.5} aria-hidden="true" />}
       tip={`Theme: ${label}`}
-      onClick={() => {
-        cycleTheme();
-        capture('theme_changed', { theme: theme.value });
-      }}
+      onClick={switchTheme}
     />
   );
 }

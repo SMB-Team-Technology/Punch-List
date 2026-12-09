@@ -6,7 +6,12 @@ import { connected, createdAt, expiresAt, isOwned } from '@ext/lib/realtime';
 import { HOW_IT_WORKS_URL } from '@ext/lib/share';
 import { copyText } from '@ext/lib/toasts';
 import { useCopyToClipboard } from '@ext/lib/useCopy';
-import { mcpAddCommand as claudeMcpCommand, displayHost, isStoredUpload, mcpEndpoint } from '@marklayer/brand/links';
+import {
+  mcpAddCommand as claudeMcpCommand,
+  displayUrl,
+  isStoredUpload,
+  mcpEndpoint,
+} from '@marklayer/brand/links';
 import type { DrawOp } from '@marklayer/types/ops';
 import { cn } from '@marklayer/ui/cn';
 import { ArrowUpRight, BookOpen, Bot, Check, Columns2, Copy, X } from 'lucide-preact';
@@ -80,7 +85,7 @@ function CommandField({ label, value }: { label: string; value: string }) {
       aria-label={`Copy ${label}`}
       class="group w-full flex items-start gap-1.5 text-left px-2 py-1.5 rounded-lg cursor-pointer
              bg-(--ds-gray-alpha-100) border border-(--ds-gray-alpha-400) text-(--ds-gray-1000)
-             hover:border-(--ds-gray-700) transition-colors duration-150 outline-none
+             hover:border-(--ds-gray-700) transition-colors duration-ml-fast outline-none
              focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1
              focus-visible:outline-(--ds-focus-color)"
     >
@@ -95,7 +100,7 @@ function CommandField({ label, value }: { label: string; value: string }) {
         <Copy
           size={12}
           strokeWidth={1.5}
-          class="shrink-0 mt-0.5 text-(--ds-gray-900) transition-colors duration-150 group-hover:text-(--ds-gray-1000)"
+          class="shrink-0 mt-0.5 text-(--ds-gray-900) transition-colors duration-ml-fast group-hover:text-(--ds-gray-1000)"
           aria-hidden="true"
         />
       )}
@@ -136,14 +141,6 @@ function PeopleRow() {
   );
 }
 
-/** Host and path only: the scheme is noise here, and the full URL is one hover away. */
-function displayUrl(url: string): string {
-  const host = displayHost(url);
-  if (host === null) return url;
-  const { pathname, search } = new URL(url);
-  return `${host}${pathname === '/' ? '' : pathname}${search}`;
-}
-
 function PageRow({ url }: { url: string }) {
   return (
     <InfoRow label="Page">
@@ -176,7 +173,7 @@ function RoomIdRow({ id }: { id: string }) {
         <Copy
           size={12}
           strokeWidth={1.5}
-          class="shrink-0 text-(--ds-gray-900) transition-colors duration-150 group-hover:text-(--ds-gray-1000)"
+          class="shrink-0 text-(--ds-gray-900) transition-colors duration-ml-fast group-hover:text-(--ds-gray-1000)"
           aria-hidden="true"
         />
       </button>
@@ -215,7 +212,7 @@ const panelLinkRow = cn(
   geist.sectionLabel,
   'flex items-center gap-3 h-9 -mx-4 px-4 no-underline outline-none bg-transparent border-none cursor-pointer',
   'text-(--ds-gray-900) hover:text-(--ds-gray-1000) hover:bg-(--ds-gray-alpha-100)',
-  'transition-[background-color,color] duration-150 ease-out',
+  'transition-[background-color,color] duration-ml-fast ease-out',
   'focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-focus-color)',
 );
 
