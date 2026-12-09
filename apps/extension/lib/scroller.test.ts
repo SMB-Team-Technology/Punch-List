@@ -3,6 +3,8 @@ import { findPageScroller, scrollOffset, scrollPageBy, watchFrameScrolls } from 
 
 afterEach(() => {
   document.body.innerHTML = '';
+  // The registry is module state: left holding this file's iframe, every later file scrolls it instead of the window.
+  findPageScroller(document);
 });
 
 /** A page that renders itself in a full-size iframe, the way a design export's device switcher does. */

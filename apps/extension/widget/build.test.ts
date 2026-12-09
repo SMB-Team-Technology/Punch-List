@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // Bun's default level. Set before the host contract; raised for pin drag, site-wide comments and room briefs,
-// then +128 B for agent avatars.
-const GZ_BUDGET = 104_576;
+// then +128 B for agent avatars, then +256 B for Punch List's status tones and identity.
+const GZ_BUDGET = 104_832;
 
 const FORBIDDEN = [
   // Identity in a customer's localStorage: a visitor's is one page load long.
