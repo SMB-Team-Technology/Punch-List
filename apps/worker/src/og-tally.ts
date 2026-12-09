@@ -19,7 +19,7 @@ export interface OpTally {
 /**
  * Which line of the card's stat row an op counts toward. Exhaustive over the op
  * union on purpose: a tool added to `drawOpSchema` is a type error here rather
- * than an annotation that silently counts as nothing. `eraser`, `guide`, `intro` and
+ * than an annotation that silently counts as nothing. `eraser`, `guide`, `intro`, `brief` and
  * the review ops are `none` because none of them is a thing someone said about the page.
  */
 const TOOL_TALLY: Record<DrawOp['tool'], keyof OpTally | 'none'> = {
@@ -34,8 +34,11 @@ const TOOL_TALLY: Record<DrawOp['tool'], keyof OpTally | 'none'> = {
   selection: 'notes',
   inspect: 'notes',
   eraser: 'none',
+  // Counting hidden content would announce on a public card that something was hidden.
+  redact: 'none',
   guide: 'none',
   intro: 'none',
+  brief: 'none',
   // A poll and the agent's checklist are about the review, not marks on the page.
   question: 'none',
   vote: 'none',

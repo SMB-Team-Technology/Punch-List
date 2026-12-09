@@ -1,10 +1,10 @@
 import { ContextMenu } from '@ext/components/ContextMenu';
+import { RoomBrief } from '@ext/components/RoomBrief';
 import { Toasts } from '@ext/components/Toasts';
 import { Toolbar } from '@ext/components/Toolbar';
 import { glass } from '@ext/lib/glass';
-import { operations } from '@ext/lib/ops';
+import { operations, provideRedactionBoxes, redacts } from '@ext/lib/ops';
 import { connected, localPeerId, serverUrl, serverWidth } from '@ext/lib/realtime';
-import { scrollPageTo } from '@ext/lib/scroller';
 import { isLikelyEmbedHostile } from '@ext/lib/share';
 import type { Point } from '@ext/lib/types';
 import { uiHidden } from '@ext/lib/ui-state';
@@ -13,9 +13,12 @@ import { useComputed, useSignal, useSignalEffect } from '@preact/signals';
 import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef } from 'preact/hooks';
 import { isClaudeAppUrl } from '../shared/claude-app';
-import { FRAME_MESSAGE } from '../shared/frame-protocol';
+import { AGENT_COMMAND, FRAME_MESSAGE, tellFrameAgent } from '../shared/frame-protocol';
 import type { Firewall } from '../shared/proxy-errors';
+import { isRestrictedUrl } from '../shared/restricted-hosts';
 import { syncAccountName } from './accountName';
+import { placeRedaction } from './anchor-jobs';
+import { useFrameScrollerMirror } from './iframeOverlay';
 import { ProjectTabs } from './ProjectTabs';
 import { annotationId, openProject, originalWidth, pageUrl, projectId } from './projects';
 import { useCheckFix } from './useCheckFix';
@@ -23,6 +26,7 @@ import { useRealtimeSync } from './useRealtimeSync';
 import { ViewerTopBar } from './ViewerChrome';
 import { AudioUnblockPrompt, FollowIndicator, VideoBubbles, ViewOnlyBadge, VoicePill } from './ViewerHud';
 import { ViewerStage } from './ViewerStage';
+import { GuestHint } from './viewer/GuestHint';
 import { PhoneBar } from './viewer/PhoneBar';
 import { useCanvasPainter } from './viewer/useCanvasPainter';
 import { useFrameMessages } from './viewer/useFrameMessages';
@@ -33,6 +37,7 @@ import { useSelectionPopover } from './viewer/useSelectionPopover';
 import { useStrokeInput } from './viewer/useStrokeInput';
 import { useThumbnailCapture } from './viewer/useThumbnailCapture';
 import { useViewerKeymap } from './viewer/useViewerKeymap';
+import { useViewerLink, viewerLink } from './viewer/viewerLink';
 import { compactChrome, cssScale, iframeScrollY, isReadonly, isStillFrame } from './viewer-state';
 import { FAILURE_COPY, type RenderFailure, type ViewerFrame, ViewerFrameProvider } from './viewerFrame';
 import { voiceActive } from './voiceSignals';
@@ -51,6 +56,14 @@ const AnnotationBoard = lazy(() => import('./AnnotationBoard').then((m) => ({ de
 
 export default function Viewer() {
   const frameRef = useRef<HTMLIFrameElement>(null);
+  // Where the room's redactions sit in this frame now, so a new note on one stores none of what it covers.
+  useSignalEffect(() =>
+    provideRedactionBoxes(() => {
+      const resolved = viewerLink.resolved.peek();
+      const frameWidth = viewerLink.viewport.peek()?.width ?? 0;
+      return redacts.peek().map((op) => placeRedaction({ op, resolved, frameWidth }));
+    }),
+  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -65,6 +78,7 @@ export default function Viewer() {
     const cause = renderFailed.value;
     if (cause === 'firewall' || cause === 'upstream-error') return FAILURE_COPY[cause];
     if (isClaudeAppUrl(pageUrl.value)) return FAILURE_COPY.claude;
+    if (isRestrictedUrl(pageUrl.value)) return FAILURE_COPY.restricted;
     return FAILURE_COPY[isLikelyEmbedHostile(pageUrl.value) ? 'hostile' : 'generic'];
   });
 
@@ -72,18 +86,18 @@ export default function Viewer() {
   const chromeHidden = uiHidden.value;
 
   const scrollToAnnotation = useCallback((y: number) => {
-    try {
-      const win = frameRef.current?.contentWindow;
-      if (win) scrollPageTo(win, { top: Math.max(0, y - 200), behavior: 'smooth' });
-    } catch {
-      /* cross-origin */
-    }
+    tellFrameAgent({
+      frame: frameRef.current,
+      command: { type: AGENT_COMMAND.scrollTo, top: Math.max(0, y - 200), smooth: true },
+    });
   }, []);
 
   useRealtimeSync(annotationId.value);
   const voiceMounted = voiceActive.value;
 
   useFrameSession({ frameRef });
+  useViewerLink(frameRef);
+  useFrameScrollerMirror(frameRef);
   useViewerKeymap();
 
   // Signed in, your display name comes from your account and is saved back to it.
@@ -174,10 +188,14 @@ export default function Viewer() {
         {/* Only renders anything when the URL is /p/:id */}
         {!chromeHidden && <ProjectTabs />}
         <ViewerStage />
+        {!chromeHidden && !isStillFrame.value && (
+          <RoomBrief class={compactChrome.value ? 'top-3 left-1/2 -translate-x-1/2' : 'top-14 left-3'} />
+        )}
 
         <ContextMenu />
         {/* One bar at the bottom: the phone's, or the desktop toolbar (a guest's badge in its place). */}
         {!chromeHidden && (compactChrome.value ? <PhoneBar /> : readonly ? <ViewOnlyBadge /> : <Toolbar />)}
+        {!chromeHidden && <GuestHint />}
 
         {/* Call controls stay: losing the mute button behind a shortcut with no
             visible way back is a different kind of problem than a busy screen. */}

@@ -4,6 +4,7 @@ import { fakeEnv } from '../../test-env';
 import type { FetchedPage } from '../fetch';
 import { proxyRouting } from '../rewrite';
 import { injectedHead } from '.';
+import { hostedFetchShimScript } from './fetch-shim';
 import { linksScript } from './links';
 
 const SELF = 'https://marklayer.test';
@@ -27,12 +28,40 @@ function run({ resp = page(), url = 'https://example.com/a' }: { resp?: FetchedP
   const windowListeners = new Map<string, (e: object) => void>();
   const fetched: string[] = [];
   const dataset: Record<string, string> = {};
+  class FakeElement {
+    attrs: Record<string, string> = {};
+    setAttribute(name: string, value: string) {
+      this.attrs[name] = value;
+    }
+  }
+  /** `src` and `srcset` as the platform declares them: accessors on the prototype. */
+  class FakeSource extends FakeElement {
+    #srcset = '';
+    get srcset() {
+      return this.#srcset;
+    }
+    set srcset(value: string) {
+      this.#srcset = value;
+    }
+  }
+  class FakeImage extends FakeSource {
+    #src = '';
+    get src() {
+      return this.#src;
+    }
+    set src(value: string) {
+      this.#src = value;
+    }
+  }
   const fakeWindow = {
     parent: { postMessage: (message: unknown, target: string) => posted.push({ message, target }) },
     addEventListener: (type: string, listener: (e: object) => void) => windowListeners.set(type, listener),
     fetch: (input: string) => fetched.push(input),
+    Element: FakeElement,
+    HTMLImageElement: FakeImage,
+    HTMLSourceElement: FakeSource,
   };
-  const fakeDocument = { documentElement: { dataset }, addEventListener: () => {} };
+  const fakeDocument = { documentElement: { dataset }, addEventListener: () => {}, baseURI: new URL('/', url).href };
   const fakeHistory = { replaceState: () => {}, pushState: () => {} };
   class FakeXhr {
     open() {}
@@ -132,6 +161,72 @@ describe('the injected block', () => {
     fakeWindow.fetch('/api/x');
     fakeWindow.fetch('/s/y');
     expect(fetched).toEqual([`${SELF}/px/example.com/api/x`, `${SELF}/px/example.com/s/y`]);
+  });
+
+  test("an image a script loads from the page's host comes back through /px, others stay direct", () => {
+    // A WebGL texture drawn from a cross-origin image taints the canvas and never uploads (#9).
+    const { fakeWindow } = run();
+    const set = (src: string) => {
+      const img = new fakeWindow.HTMLImageElement();
+      img.src = src;
+      return img.src;
+    };
+    expect(set('/_astro/card.webp')).toBe(`${SELF}/px/example.com/_astro/card.webp`);
+    expect(set('https://example.com/b.png?v=1')).toBe(`${SELF}/px/example.com/b.png?v=1`);
+    expect(set('https://cdn.other.example/c.png')).toBe('https://cdn.other.example/c.png');
+    expect(set('data:image/png;base64,AA==')).toBe('data:image/png;base64,AA==');
+    // Clearing an image fetches nothing; it must not become a request for the page.
+    expect(set('')).toBe('');
+  });
+
+  test('a lazy-loader setting src or srcset by attribute is routed the same way', () => {
+    const { fakeWindow } = run();
+    const img = new fakeWindow.HTMLImageElement();
+    img.setAttribute('src', '/a.png');
+    img.setAttribute('srcset', '/a.png 1x, https://cdn.other.example/b.png 2x, /c.png');
+    img.setAttribute('alt', '/not-a-url');
+    expect(img.attrs).toEqual({
+      src: `${SELF}/px/example.com/a.png`,
+      srcset: `${SELF}/px/example.com/a.png 1x, https://cdn.other.example/b.png 2x, ${SELF}/px/example.com/c.png`,
+      alt: '/not-a-url',
+    });
+
+    const source = new fakeWindow.HTMLSourceElement();
+    source.srcset = '/d.avif 360w';
+    source.setAttribute('src', '/clip.mp4');
+    expect(source.srcset).toBe(`${SELF}/px/example.com/d.avif 360w`);
+    // Media is not images: what /px does with a video stream is a separate question.
+    expect(source.attrs).toEqual({ src: '/clip.mp4' });
+
+    const div = new fakeWindow.Element();
+    div.setAttribute('src', '/x');
+    expect(div.attrs).toEqual({ src: '/x' });
+  });
+
+  test("an uploaded page's script-set images stay under its root, blob: URLs untouched", () => {
+    let lastSrc = '';
+    class FakeImage {
+      set src(value: string) {
+        lastSrc = value;
+      }
+    }
+    const body = hostedFetchShimScript({ root: '/h/abc' }).replace(/^<script>|<\/script>$/g, '');
+    new Function('window', 'document', 'location', 'XMLHttpRequest', body)(
+      { HTMLImageElement: FakeImage },
+      { baseURI: `${SELF}/h/abc/index.html` },
+      { origin: SELF },
+      class {
+        open() {}
+      },
+    );
+    const set = (src: string) => {
+      const img = new FakeImage();
+      img.src = src;
+      return lastSrc;
+    };
+    expect(set('/tex.png')).toBe('/h/abc/tex.png');
+    expect(set(`blob:${SELF}/0b7a`)).toBe(`blob:${SELF}/0b7a`);
+    expect(set('')).toBe('');
   });
 
   test('a call already rewritten to /px is left alone', () => {

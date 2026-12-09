@@ -105,40 +105,7 @@ export const targetElementSchema = z.object({
 });
 export type TargetElement = z.infer<typeof targetElementSchema>;
 
-/** The handful of entities that actually turn up in copy. */
-const ENTITIES: Record<string, string> = {
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&#39;': "'",
-  '&apos;': "'",
-  '&nbsp;': ' ',
-};
-
-/**
- * Collapse runs of whitespace to a single space, trim, and decode entities.
- *
- * The decode matters for the same reason `FINGERPRINT_LEN` is shared: a browser
- * hands the client `Terms & Conditions`, while the server reads the raw HTML and
- * would keep `Terms &amp; Conditions`. Two spellings of one label means the text
- * fallback never resolves the element it was captured from — and an agent gets
- * asked to review `&amp;`.
- */
-export function normalizeText(s: string): string {
-  return s
-    .replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (entity) => ENTITIES[entity] ?? entity)
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Length of `text` above. Shared because both ends must agree: the client
- * captures the fingerprint and the server builds one for the same element in
- * `page-outline.ts`, and a server fingerprint cut to a different length simply
- * stops resolving.
- */
-export const FINGERPRINT_LEN = 50;
+export { FINGERPRINT_LEN, normalizeText, taskNote } from './text';
 
 /**
  * Anchor for an annotation drawn on a document we render ourselves — a PDF, or
@@ -386,6 +353,14 @@ const triageable = {
   dismissReason: z.optional(z.string()),
 };
 
+/**
+ * `site` marks a comment about something every page shares (a header, a nav, a footer):
+ * it also shows on the project's other pages of that origin, wherever its anchor resolves.
+ * Absent = `page`, which is a value of its own so a patch back to it survives JSON.
+ */
+export const commentScopeSchema = z.enum(['page', 'site']);
+export type CommentScope = z.infer<typeof commentScopeSchema>;
+
 export const commentOpSchema = z.object({
   ...baseOp,
   ...anchorable,
@@ -411,6 +386,7 @@ export const commentOpSchema = z.object({
   resolved: z.optional(z.boolean()),
   parentId: z.optional(z.string()),
   meta: z.optional(commentMetaSchema),
+  scope: z.optional(commentScopeSchema),
 });
 export type CommentOp = z.infer<typeof commentOpSchema>;
 
@@ -481,6 +457,53 @@ export const areaOpSchema = z.object({
 });
 export type AreaOp = z.infer<typeof areaOpSchema>;
 
+/**
+ * An opaque box over page content the room must not see: customer data in a
+ * screenshot, a token on screen. Drawn and anchored like an area but owns no
+ * thread, and every image the product captures paints it in (`paintRedactions`).
+ * Its own tool, not a flag on `area`: a client that predates it drops the op
+ * rather than drawing a translucent area. Which also means a client that old
+ * neither shows it nor paints it into its own shots.
+ *
+ * Annotations made on or around it after it exists store no page content
+ * (`scrubUnderRedactions`); ones captured before it was drawn are not rewritten,
+ * and agent-created ones (built server-side) are not scrubbed: MarkLayer captured
+ * no page content for them in the first place.
+ */
+export const redactOpSchema = z.object({
+  ...baseOp,
+  ...anchorable,
+  tool: z.literal('redact'),
+  /** The bottom-right corner's page anchor beside `pdf`'s top-left, so a document box is placed by both. */
+  pdfEnd: z.optional(pageAnchorSchema),
+  startX: z.number(),
+  startY: z.number(),
+  endX: z.number(),
+  endY: z.number(),
+  ts: z.number(),
+});
+export type RedactOp = z.infer<typeof redactOpSchema>;
+
+/**
+ * The element anchor a redaction-covered op may store: only what positions it. The
+ * text, markup and attributes a capture records are the very content being hidden.
+ */
+export function redactTarget(t: TargetElement | undefined): TargetElement | undefined {
+  if (!t) return undefined;
+  return { selector: t.selector, tag: t.tag, markdown: '', rect: t.rect, offsetX: t.offsetX, offsetY: t.offsetY };
+}
+
+/** A redaction's stored box, in the document px of the layout it was drawn on. */
+export const storedRedactionBox = (r: RedactOp): SelectionRect => ({
+  x: Math.min(r.startX, r.endX),
+  y: Math.min(r.startY, r.endY),
+  width: Math.abs(r.endX - r.startX),
+  height: Math.abs(r.endY - r.startY),
+});
+
+/** One fill for every surface that paints a redaction, live or captured, so none can drift translucent. */
+export const REDACT_FILL = '#111111';
+
 export const MAX_STYLE_EDITS = 40;
 export const MAX_STYLE_PROPERTY = 64;
 export const MAX_STYLE_VALUE = 200;
@@ -545,6 +568,31 @@ export const introOpSchema = z.object({
   ts: z.number(),
 });
 export type IntroOp = z.infer<typeof introOpSchema>;
+
+/** Room brief cap: a note for reviewers, not a spec. Enforced by the Durable Object like every op bound. */
+export const MAX_BRIEF_TEXT = 2000;
+
+/**
+ * The room's brief for reviewers: what to check, links, who reviews what. Like
+ * the intro it is placed nowhere; every edit appends a version and the newest
+ * wins, so an empty `text` is how it is cleared.
+ */
+export const briefOpSchema = z.object({
+  ...baseOp,
+  tool: z.literal('brief'),
+  text: z.string().check(z.maxLength(MAX_BRIEF_TEXT)),
+  ts: z.number(),
+});
+export type BriefOp = z.infer<typeof briefOpSchema>;
+
+/** The brief in force: the last one in append order, or null when there is none or it was cleared. */
+export function currentBrief(ops: readonly DrawOp[]): BriefOp | null {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i];
+    if (op?.tool === 'brief') return op.text.trim() ? op : null;
+  }
+  return null;
+}
 /** Bounds on a poll. Validated by the Durable Object, so a crafted op cannot carry a 500-option ballot. */
 export const MIN_QUESTION_OPTIONS = 2;
 export const MAX_QUESTION_OPTIONS = 6;
@@ -613,9 +661,11 @@ export const drawOpSchema = z.discriminatedUnion('tool', [
   textOpSchema,
   selectionOpSchema,
   areaOpSchema,
+  redactOpSchema,
   inspectOpSchema,
   guideOpSchema,
   introOpSchema,
+  briefOpSchema,
   questionOpSchema,
   voteOpSchema,
   stepOpSchema,
@@ -675,14 +725,14 @@ export const orderedSteps = (ops: readonly DrawOp[]): StepOp[] =>
   ops.filter((op): op is StepOp => op.tool === 'step').sort((a, b) => a.order - b.order);
 
 /**
- * Ops that bind to a page element (comment/selection/area — reprojected whole)
+ * Ops that bind to a page element (comment/selection/area/redact — reprojected whole)
  * vs. canvas marks (pen/line/circle/etc.) that stay in document coordinates
  * because anchoring just their origin would tear the shape off its own
  * geometry on reflow — a stroke is a gesture, not a region. Checked on `tool`
  * rather than `'target' in op` since `target` is optional and a freshly drawn
  * op has no such key yet.
  */
-const ANCHORABLE_TOOLS = ['comment', 'selection', 'area'] as const satisfies readonly OpTool[];
+const ANCHORABLE_TOOLS = ['comment', 'selection', 'area', 'redact'] as const satisfies readonly OpTool[];
 export type AnchorableOp = Extract<DrawOp, { tool: (typeof ANCHORABLE_TOOLS)[number] }>;
 export const isAnchorableOp = (op: DrawOp): op is AnchorableOp => isIn(ANCHORABLE_TOOLS, op.tool);
 
@@ -727,6 +777,7 @@ export function translateOp({ op, dx, dy }: { op: DrawOp; dx: number; dy: number
     case 'rectangle':
     case 'line':
     case 'area':
+    case 'redact':
       return { ...op, ...shiftBox(op) };
     case 'circle':
       return { ...op, centerX: op.centerX + dx, centerY: op.centerY + dy };
@@ -738,6 +789,7 @@ export function translateOp({ op, dx, dy }: { op: DrawOp; dx: number; dy: number
     case 'inspect':
     case 'guide':
     case 'intro':
+    case 'brief':
     case 'question':
     case 'vote':
     case 'step':
@@ -765,6 +817,16 @@ export function isAnnotationOp(op: DrawOp): op is AnnotationOp {
 /** An annotation in its own right. Replies belong to their parent's thread, so they are not themselves one. */
 export const isRootAnnotation = (op: DrawOp): op is AnnotationOp =>
   isAnnotationOp(op) && !(op.tool === 'comment' && !!op.parentId);
+
+/** A thread marked as being about the whole site. A reply never is: it follows its parent. */
+/** A pin dropped on bare page binds to <body>, which every page has: that is no shared element. */
+const BARE_PAGE = new Set(['body', 'html']);
+
+/** Only a thread bound to an element can follow it to another page; a point on a PDF or a bare coordinate cannot. */
+export const canBeSiteWide = (op: DrawOp): op is CommentOp =>
+  op.tool === 'comment' && !op.parentId && !!op.target?.selector && !BARE_PAGE.has(op.target.selector);
+
+export const isSiteWide = (op: DrawOp): op is CommentOp => canBeSiteWide(op) && op.scope === 'site';
 
 /** Every annotation kind owns a thread, since replies are indexed by `parentId` whatever the parent is. A reply does not. */
 export const canReply = isRootAnnotation;
@@ -862,24 +924,6 @@ export function isClosed(status: CommentStatus): boolean {
   return isSettled(status) || status === 'dismissed';
 }
 
-const TASK_HEADING = '## Task';
-
-/**
- * A reviewer's instruction above an element snapshot, in that order because an agent
- * reading the comment needs what was asked before the context. `bodyHeading` is what
- * `parse` splits on: the snapshot's own first heading.
- */
-export const taskNote = {
-  build: ({ task, body }: { task?: string; body: string }): string =>
-    task ? `${TASK_HEADING}\n\n${task}\n\n${body}` : body,
-
-  parse({ text, bodyHeading }: { text: string; bodyHeading: string }): { task: string | null; body: string } {
-    const split = text.indexOf(bodyHeading);
-    if (!text.startsWith(TASK_HEADING) || split <= 0) return { task: null, body: text };
-    return { task: text.slice(TASK_HEADING.length, split).trim() || null, body: text.slice(split) };
-  },
-};
-
 /**
  * Merge a wire patch into an op and re-validate the result, returning null if the
  * patch would produce something that is no longer a valid op.
@@ -893,4 +937,49 @@ export function applyOpPatch({ op, patch }: { op: unknown; patch: object }): Dra
   if (typeof op !== 'object' || op === null) return null;
   const merged = drawOpSchema.safeParse({ ...op, ...patch });
   return merged.success ? merged.data : null;
+}
+
+const overlaps = (a: SelectionRect, b: SelectionRect) =>
+  a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height;
+
+/** Where on the page an op reads its content from, in document px. */
+function contentRects(op: DrawOp): SelectionRect[] {
+  const rects: SelectionRect[] = [];
+  if ('target' in op && op.target?.rect) rects.push(op.target.rect);
+  switch (op.tool) {
+    case 'comment':
+      rects.push({ x: op.x, y: op.y, width: 0, height: 0 });
+      break;
+    case 'area':
+      rects.push({
+        x: Math.min(op.startX, op.endX),
+        y: Math.min(op.startY, op.endY),
+        width: Math.abs(op.endX - op.startX),
+        height: Math.abs(op.endY - op.startY),
+      });
+      break;
+    case 'selection':
+      rects.push(...op.rects);
+      break;
+    case 'inspect':
+      rects.push(op.rect);
+      break;
+  }
+  return rects;
+}
+
+/**
+ * `op` with the page content it captured dropped when any of it sits under a
+ * redaction: the anchor keeps only its position, an inspect loses its snapshot and
+ * a selection its quoted text. `boxes` should hold each redaction both where it was
+ * stored and where it sits now: a box that followed its element through a reflow, or
+ * one drawn on another layout, overlaps the new op only at its live place.
+ */
+export function scrubUnderRedactions({ op, boxes }: { op: DrawOp; boxes: readonly SelectionRect[] }): DrawOp {
+  if (op.tool === 'redact' || !boxes.length) return op;
+  if (!contentRects(op).some((a) => boxes.some((b) => overlaps(a, b)))) return op;
+  const scrubbed = 'target' in op && op.target ? { ...op, target: redactTarget(op.target) } : op;
+  if (scrubbed.tool === 'inspect') return { ...scrubbed, markdown: '', details: undefined };
+  if (scrubbed.tool === 'selection') return { ...scrubbed, text: '' };
+  return scrubbed;
 }

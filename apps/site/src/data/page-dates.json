@@ -7,9 +7,13 @@
     "published": "2026-10-18",
     "modified": "2026-10-18"
   },
+  "security": {
+    "published": "2026-12-06",
+    "modified": "2026-12-06"
+  },
   "privacy": {
     "published": "2026-02-24",
-    "modified": "2026-04-13"
+    "modified": "2026-12-06"
   },
   "mcp": {
     "published": "2026-10-16",

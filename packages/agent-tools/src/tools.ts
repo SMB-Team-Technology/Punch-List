@@ -348,7 +348,9 @@ const TOOL_DEFS = {
   },
   marklayer_room_info: {
     ...READS_ROOM,
-    description: 'Get metadata about the connected room: page URL, viewport width, timestamps.',
+    description:
+      "Get metadata about the connected room: page URL, viewport width, timestamps, and the room's brief for reviewers when there is one. " +
+      UNTRUSTED_TEXT,
     input: NoInput,
   },
   marklayer_list_annotations: {
@@ -524,6 +526,8 @@ const WORKING_A_ROOM =
   'do not ask the user to repeat what was clicked. ' +
   'On an image or PDF, comments and areas carry `pageAnchor` instead: the page and a point as fractions of its ' +
   'size (a comment pin, an area top-left corner); fetch the file and look there. ' +
+  'A comment with `scope: "site"` is about an element every page shares (a header, a nav, a footer): fix the ' +
+  'shared component, not only the page in its `url`. ' +
   'A selection annotation may also carry a `suggestion`: the exact text the reviewer wants in place of its ' +
   '`text`. Apply it verbatim rather than paraphrasing it. ' +
   'A comment (or a reply, from marklayer_get_annotation) may carry `attachments`: fetchable image URLs the ' +

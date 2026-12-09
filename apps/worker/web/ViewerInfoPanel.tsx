@@ -27,7 +27,7 @@ import { isReadonly } from './viewer-state';
  * with a plain `s`. Keyed exhaustively over the op union (plus `arrow`, a `line`
  * that carries one) so a new tool is a type error, not a raw identifier.
  */
-type TallyTool = Exclude<DrawOp['tool'], 'eraser' | 'vote'> | 'arrow';
+type TallyTool = Exclude<DrawOp['tool'], 'eraser' | 'vote' | 'brief'> | 'arrow';
 
 const TOOL_NOUNS: Record<TallyTool, string> = {
   pen: 'pen stroke',
@@ -40,6 +40,7 @@ const TOOL_NOUNS: Record<TallyTool, string> = {
   comment: 'comment',
   selection: 'selection',
   area: 'area',
+  redact: 'redaction',
   inspect: 'inspected element',
   guide: 'guide',
   intro: 'intro video',
@@ -224,7 +225,7 @@ function TallyRow() {
   if (ops.length === 0) return null;
   const counts = new Map<TallyTool, number>();
   for (const op of ops) {
-    if (op.tool === 'eraser' || op.tool === 'vote') continue;
+    if (op.tool === 'eraser' || op.tool === 'vote' || op.tool === 'brief') continue;
     const t: TallyTool = op.tool === 'line' && op.arrow ? 'arrow' : op.tool;
     counts.set(t, (counts.get(t) || 0) + 1);
   }

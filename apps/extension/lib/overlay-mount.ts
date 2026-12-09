@@ -1,15 +1,11 @@
 import { type ComponentChild, render } from 'preact';
+import { scrollTick } from './host-mutations';
+import { OVERLAY_TAG } from './overlay-tags';
 import { portalContainer } from './portal';
 
-export const OVERLAY_TAG = 'mark-layer';
-/** The widget loader's own button. It is ours, so nothing may target it or photograph it. */
-export const FEEDBACK_TAG = 'marklayer-feedback';
-export const HOST_TAGS = [OVERLAY_TAG, FEEDBACK_TAG] as const;
-const HOST_SELECTOR = HOST_TAGS.join(',');
+export { FEEDBACK_TAG, HOST_TAGS, isInsideMarkLayer, OVERLAY_TAG } from './overlay-tags';
 
 export const overlayHost = (): Element | null => document.querySelector(OVERLAY_TAG);
-
-export const isInsideMarkLayer = (el: Element): boolean => !!el.closest?.(HOST_SELECTOR);
 
 /** A page that already has MarkLayer on it: the web app, or a site running the widget. */
 export function pageHasMarkLayer(): boolean {
@@ -47,7 +43,11 @@ export function mountOverlay({ container, app }: { container: HTMLElement; app: 
     // it (nested zooms multiply); the inverse does.
     const unzoom = () => {
       const z = Number.parseFloat(getComputedStyle(document.documentElement).zoom);
-      hostEl.style.zoom = z > 0 ? String(1 / z) : '';
+      const next = z > 0 ? String(1 / z) : '';
+      if (hostEl.style.zoom === next) return;
+      hostEl.style.zoom = next;
+      // Every element rect just moved, and neither scroll nor resize fires for a CSS zoom.
+      scrollTick.value++;
     };
     unzoom();
     // One style read per frame: pages that churn <html> classes would force a recalc per batch.

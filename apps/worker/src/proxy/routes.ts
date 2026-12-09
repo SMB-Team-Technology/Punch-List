@@ -1,13 +1,16 @@
 import { parseFetchableUrl } from '@marklayer/types/net';
+import { RELAY_HEADERS } from '@marklayer/types/relay';
 import type { Context, HonoRequest } from 'hono';
 import { Hono } from 'hono/tiny';
 import { isClaudeAppUrl } from '../../shared/claude-app';
 import { PROXY_ERRORS } from '../../shared/proxy-errors';
+import { isRestrictedUrl } from '../../shared/restricted-hosts';
 import { requestMayStartBoards } from '../auth/team';
 import type { Env } from '../env';
 import { captureBlockedSite, captureServer } from '../posthog';
 import { overRateLimit } from '../rate-limit';
 import { isRefusedSubResource } from './challenge';
+import { proxyErrorResponse } from './error-page';
 import { fetchPage, upstreamRequest } from './fetch';
 import { mayProxyHost } from './gate';
 import { injectedHead } from './inject';
@@ -18,6 +21,11 @@ import { pageRewriter, proxyRouting, rewriteCssUrls } from './rewrite';
 /** Fetch time (relay fallback included) for the network panel; Workers clocks only advance across I/O. */
 function serverTiming({ start, desc }: { start: number; desc: string }): string {
   return `fetch;dur=${Date.now() - start};desc="${desc}"`;
+}
+
+/** Where a followed redirect (direct or relayed) actually landed, checked against the restricted list. */
+function landedOnRestricted(resp: Response): boolean {
+  return isRestrictedUrl(resp.headers.get(RELAY_HEADERS.finalUrl) || resp.url);
 }
 
 /** The shared gate's failure reasons, in the proxy's own error vocabulary. */
@@ -63,30 +71,42 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
 
   app.get('/proxy', async (c) => {
     const url = c.req.query('url');
-    if (!url) return c.text(PROXY_ERRORS.missingUrl.message, 400);
+    if (!url) return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.missingUrl, status: 400 });
 
     const gate = parseFetchableUrl(url, { self: c.req.url });
     if (!gate.ok) {
       if (gate.reason === 'self') return c.redirect('/#error=self');
-      const { message, label } = URL_ERRORS[gate.reason];
+      const error = URL_ERRORS[gate.reason];
       // Only a blocked host is worth a metric: the other two are a malformed paste.
-      if (gate.reason === 'blocked') captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: label });
-      return c.text(message, 400);
+      if (gate.reason === 'blocked')
+        captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: error.label });
+      return proxyErrorResponse({ req: c.req, error, status: 400 });
     }
 
     const reqUrl = new URL(c.req.url);
     if (!(await mayProxy(c, gate.url.hostname))) return c.text(NO_BOARD_FOR_HOST, 403);
     if (await overRateLimit({ limiter: c.env.FETCH_LIMITER, req: c.req }))
-      return c.text(PROXY_ERRORS.tooManyRequests.message, 429);
+      return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.tooManyRequests, status: 429 });
 
     if (isClaudeAppUrl(gate.url)) {
       captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: PROXY_ERRORS.claudeApp.label });
-      return c.text(PROXY_ERRORS.claudeApp.message, 422);
+      return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.claudeApp, status: 422 });
+    }
+
+    if (isRestrictedUrl(gate.url)) {
+      captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: PROXY_ERRORS.restricted.label });
+      return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.restricted, status: 422 });
     }
 
     const fetchStart = Date.now();
     try {
       const resp = await fetchPage({ url, env: c.env, breaker });
+      // A shortener or open redirect would otherwise land on a restricted host past the check above.
+      if (isRestrictedUrl(resp.finalUrl)) {
+        void resp.stream?.cancel();
+        captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: PROXY_ERRORS.restricted.label });
+        return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.restricted, status: 422 });
+      }
 
       // Every fetch outcome in one event: the denominator the failure rates never
       // had, the relay's rescue rate (`via: 'relay'` means the direct fetch was
@@ -122,8 +142,8 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
           // and its content hash. `/doc`, not `/doc.html`: the asset layer redirects
           // the extension away anyway, and this skips that second hop. It carries the
           // target url, not the ?raw=1 proxy url, so the page can only ever be
-          // pointed at this origin's own proxy.
-          return c.redirect(`/doc?url=${encodeURIComponent(url)}`, 302);
+          // pointed at this origin's own proxy. `origin` is who the page reports to.
+          return c.redirect(`/doc?${new URLSearchParams({ url, origin: reqUrl.origin })}`, 302);
         }
 
         const headers = new Headers();
@@ -171,7 +191,7 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
         duration_ms: Date.now() - fetchStart,
       });
       captureBlockedSite(c.env, c.executionCtx, { kind: 'fetch-threw', url, message });
-      return c.text(PROXY_ERRORS.fetchThrew.message, 502);
+      return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.fetchThrew, status: 502 });
     }
   });
 
@@ -189,7 +209,7 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
 
   app.all('/px/*', async (c) => {
     const { scheme, host, rest } = parsePxPath(c.req.path.slice('/px/'.length));
-    if (!host) return c.text(PROXY_ERRORS.missingHost.message, 400);
+    if (!host) return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.missingHost, status: 400 });
     // Sub-resources come from any CDN, so they can't be gated by host; opening one
     // as a page is what would serve a stranger's HTML under our domain.
     if (c.req.header('Sec-Fetch-Dest') === 'document' && !(await mayProxy(c, host))) {
@@ -200,10 +220,14 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
     const targetUrl = `${scheme}://${host}${rest}${reqUrl.search}`;
     const gate = parseFetchableUrl(targetUrl);
     if (!gate.ok) {
-      const { message, label } = URL_ERRORS[gate.reason];
-      if (gate.reason === 'blocked') captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: label });
-      return c.text(message, 400);
+      const error = URL_ERRORS[gate.reason];
+      if (gate.reason === 'blocked')
+        captureServer(c.env, c.executionCtx, 'proxy_render_failed', { reason: error.label });
+      return proxyErrorResponse({ req: c.req, error, status: 400 });
     }
+    // Refused here too, or /px/https/<host>/ would serve the same page with the gate on /proxy stepped around.
+    if (isRestrictedUrl(gate.url))
+      return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.restricted, status: 422 });
 
     const fetchStart = Date.now();
     try {
@@ -233,6 +257,10 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
           resp = relayed;
         }
       }
+      if (landedOnRestricted(resp)) {
+        void resp.body?.cancel();
+        return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.restricted, status: 422 });
+      }
 
       const headers = new Headers();
       const ct = resp.headers.get('content-type') || '';
@@ -250,7 +278,7 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
 
       return new Response(resp.body, { status: resp.status, headers });
     } catch {
-      return c.text(PROXY_ERRORS.subProxy.message, 502);
+      return proxyErrorResponse({ req: c.req, error: PROXY_ERRORS.subProxy, status: 502 });
     }
   });
 
@@ -264,12 +292,17 @@ export function proxyRoutes({ breaker }: { breaker: RelayBreaker }) {
       // Only our own proxied pages: any site can send a Referer with `/proxy?url=` in its path.
       if (new URL(referer).origin !== new URL(c.req.url).origin) return c.env.ASSETS.fetch(c.req.raw);
       const gate = parseFetchableUrl(decodeURIComponent(match[1]));
-      if (!gate.ok || !(await mayProxy(c, gate.url.hostname))) return c.env.ASSETS.fetch(c.req.raw);
+      if (!gate.ok || isRestrictedUrl(gate.url) || !(await mayProxy(c, gate.url.hostname)))
+        return c.env.ASSETS.fetch(c.req.raw);
       const origin = gate.url.origin;
       const reqUrl = new URL(c.req.url);
       const target = `${origin}${reqUrl.pathname}${reqUrl.search}`;
 
       const resp = await upstreamRequest({ url: target, ...forwarded(c.req) });
+      if (landedOnRestricted(resp)) {
+        void resp.body?.cancel();
+        return c.env.ASSETS.fetch(c.req.raw);
+      }
 
       const headers = new Headers();
       const ct = resp.headers.get('content-type');
