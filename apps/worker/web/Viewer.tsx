@@ -18,6 +18,7 @@ import type { Firewall } from '../shared/proxy-errors';
 import { isRestrictedUrl } from '../shared/restricted-hosts';
 import { syncAccountName } from './accountName';
 import { placeRedaction } from './anchor-jobs';
+import { CommandPanel } from './command/CommandPanel';
 import { useFrameScrollerMirror } from './iframeOverlay';
 import { ProjectTabs } from './ProjectTabs';
 import { annotationId, openProject, originalWidth, pageUrl, projectId } from './projects';
@@ -193,6 +194,8 @@ export default function Viewer() {
         )}
 
         <ContextMenu />
+        {/* A keyboard surface: a phone has no ⌘K to open it, and its sheets would cover it. */}
+        {!isStillFrame.value && !compactChrome.value && <CommandPanel />}
         {/* One bar at the bottom: the phone's, or the desktop toolbar (a guest's badge in its place). */}
         {!chromeHidden && (compactChrome.value ? <PhoneBar /> : readonly ? <ViewOnlyBadge /> : <Toolbar />)}
         {!chromeHidden && <GuestHint />}

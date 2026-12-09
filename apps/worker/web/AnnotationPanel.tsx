@@ -9,10 +9,8 @@ import { StatusDot } from '@ext/components/StatusDot';
 import { buildMarkdownExport, defaultExportFilename, downloadMarkdown } from '@ext/lib/export-text';
 import { geist } from '@ext/lib/geist';
 import {
-  areas,
   copyOpenAnnotations,
   getReplies,
-  inspects,
   openAnnotationTotal,
   operations,
   rootComments,
@@ -46,7 +44,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { tinykeys } from 'tinykeys';
 import { AnnotationDetail } from './AnnotationDetail';
 import { capture } from './analytics';
-import { type AnnotationItem, itemAnchor, itemLabel, opBody, opLabel } from './annotationItems';
+import { type AnnotationItem, collectAnnotationItems, itemAnchor, itemLabel, opBody, opLabel } from './annotationItems';
 import { DOCKED_ANNOTATION_WIDTH, DockedPanel, PANEL_SIDEBAR, PANEL_TRANSITION } from './DockedPanel';
 import { buildExportData } from './export-data';
 import { IntroComposerSlot, IntroVideo, introComposerOpen, intros } from './IntroVideo';
@@ -159,10 +157,10 @@ function QuickAction({ label, onClick }: { label: string; onClick: () => void })
 
 /** Right side of a row's first line; steps aside for `QuickAction`. */
 const rowMeta =
-  'flex shrink-0 items-center gap-2 transition-opacity duration-150 group-hover:opacity-0 pointer-fine:group-focus-within:opacity-0';
+  'flex shrink-0 items-center gap-2 transition-opacity duration-ml-fast group-hover:opacity-0 pointer-fine:group-focus-within:opacity-0';
 
 const rowButton =
-  'w-full text-left px-4 py-3 bg-transparent border-none cursor-pointer transition-colors duration-100 hover:bg-(--ds-gray-alpha-100)';
+  'w-full text-left px-4 py-3 bg-transparent border-none cursor-pointer transition-colors duration-ml-fast hover:bg-(--ds-gray-alpha-100)';
 
 /** A row that carries a `QuickAction`: room beneath the text for it on touch. */
 const actionRow = () => cn(rowButton, !isReadonly.value && 'pointer-coarse:pb-10');
@@ -289,7 +287,7 @@ function StatusFilterMenu({
           'inline-flex items-center gap-2 h-7 pl-2 pr-1.5 rounded-md cursor-pointer appearance-none',
           'border border-(--ds-gray-alpha-400) bg-(--ds-background-100)',
           'text-ui font-medium text-(--ds-gray-1000) whitespace-nowrap outline-none',
-          'transition-[background-color,border-color] duration-150 ease-out',
+          'transition-[background-color,border-color] duration-ml-fast ease-out',
           'hover:bg-(--ds-gray-alpha-100) data-popup-open:bg-(--ds-gray-alpha-100)',
           'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1',
           'focus-visible:outline-(--ds-focus-color)',
@@ -320,7 +318,7 @@ function StatusFilterMenu({
                   value={f.value}
                   className={cn(
                     'flex items-center gap-2 h-8 px-2 rounded-md cursor-pointer border-none bg-transparent',
-                    'text-ui text-(--ds-gray-1000) transition-colors duration-150',
+                    'text-ui text-(--ds-gray-1000) transition-colors duration-ml-fast',
                     'data-highlighted:bg-(--ds-gray-alpha-100) data-checked:font-medium',
                   )}
                 >
@@ -459,10 +457,7 @@ function AnnotationPanelView({ onScrollTo }: BodyProps) {
     }
   };
 
-  const allOps = operations.value;
   const filter = commentFilter.value;
-
-  const items: AnnotationItem[] = [];
   const statusCounts: Record<CommentStatus, number> = {
     open: 0,
     in_progress: 0,
@@ -470,27 +465,17 @@ function AnnotationPanelView({ onScrollTo }: BodyProps) {
     approved: 0,
     dismissed: 0,
   };
-  for (const c of rootComments.value) {
-    const s = getCommentStatus(c);
-    statusCounts[s]++;
-    if (filter !== 'all' && s !== filter) continue;
-    items.push({ kind: 'comment', op: c, replyCount: getReplies(c.id).length });
-  }
-  let textCount = 0;
-  let selectionCount = 0;
-  for (const op of allOps) {
-    if (op.tool === 'text') {
-      items.push({ kind: 'text', op });
-      textCount++;
-    } else if (op.tool === 'selection') {
-      items.push({ kind: 'selection', op });
-      selectionCount++;
+  const everything = collectAnnotationItems();
+  // The status filter narrows comments only; the counts it shows are over all of them.
+  const items: typeof everything = [];
+  for (const item of everything) {
+    if (item.kind === 'comment') {
+      const s = getCommentStatus(item.op);
+      statusCounts[s]++;
+      if (filter !== 'all' && s !== filter) continue;
     }
+    items.push(item);
   }
-  const areaList = areas.value;
-  for (const op of areaList) items.push({ kind: 'area', op });
-  for (const op of inspects.value) items.push({ kind: 'inspect', op });
-  items.sort((a, b) => itemAnchor(a).y - itemAnchor(b).y);
 
   // A focused annotation that was deleted, or filtered out from under the view,
   // drops back to the list rather than leaving the panel on a dead detail.
@@ -579,7 +564,8 @@ function AnnotationPanelView({ onScrollTo }: BodyProps) {
 
   const threadCount = rootComments.value.length;
   const filters = filterOptions({ counts: statusCounts, active: filter, total: threadCount });
-  const totalCount = threadCount + textCount + selectionCount + areaList.length;
+  // Element picks are counted on the toolbar badge, not here.
+  const totalCount = everything.filter((item) => item.kind !== 'inspect').length;
 
   return (
     <>
