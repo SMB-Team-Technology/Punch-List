@@ -1,13 +1,16 @@
+import type { CaptureViewport, TargetElement } from '@marklayer/types/ops';
 import { cn } from '@marklayer/ui/cn';
 import { useSignalEffect } from '@preact/signals';
 import { useCallback, useState } from 'preact/hooks';
 import { applyAnchorDelta } from '../lib/anchor';
 import { checkRequest, flashAnnotation } from '../lib/checkFix';
 import { host } from '../lib/host-config';
+import { hostMutationTick, scrollTick } from '../lib/host-mutations';
 import { pushOp, rootComments } from '../lib/ops';
 import { snapshotPin } from '../lib/pin-shot';
 import { MARKER_LAYER } from '../lib/popover';
 import { color } from '../lib/prefs';
+import { viewportRedactions } from '../lib/redact';
 import { scrollPageTo, toClient, toDoc } from '../lib/scroller';
 import { captureTarget, pickElementAtPoint } from '../lib/selector';
 import { fileUrl, transcribeFile, uploadFile } from '../lib/share';
@@ -18,9 +21,11 @@ import { CommentPopover } from './CommentPopover';
 interface PopoverState {
   x: number;
   y: number;
-  el: Element | null;
-  /** The screenshot around the pin, taken at the click so it shows what was clicked. */
-  snapshot: Promise<string | null>;
+  /** Taken at the click: the page can reflow or zoom before Post, and the anchor must match what was clicked. */
+  target: TargetElement | undefined;
+  captureViewport: CaptureViewport;
+  /** The screenshot around the pin, taken at the click so it shows what was clicked; uploaded only on Post. */
+  snapshot: Promise<Blob | null>;
 }
 
 export function CommentLayer() {
@@ -43,6 +48,8 @@ export function CommentLayer() {
     if (activeTool.value !== 'comment') return;
     const { x, y } = toDoc({ x: e.clientX, y: e.clientY });
     const el = pickElementAtPoint(e.clientX, e.clientY);
+    const target = el ? captureTarget({ el, anchor: { x, y } }) : undefined;
+    const captureViewport = { width: innerWidth, height: innerHeight };
     const shoot = host.capabilities.capture;
     const snapshot = shoot
       ? snapshotPin({
@@ -50,10 +57,10 @@ export function CommentLayer() {
           pin: { x: e.clientX, y: e.clientY },
           viewport: { x: 0, y: 0, width: innerWidth, height: innerHeight },
           color: color.value,
-          upload: uploadFile,
+          redactions: viewportRedactions,
         })
       : Promise.resolve(null);
-    setPopover({ x, y, el, snapshot });
+    setPopover({ x, y, target, captureViewport, snapshot });
   }, []);
 
   return (
@@ -73,27 +80,30 @@ export function CommentLayer() {
           <CommentPin key={c.id} op={c} />
         ))}
 
-        {popover && (
-          <CommentPopover
-            at={{ x: popover.x, y: popover.y }}
-            anchorAt={toClient(popover)}
-            capture={() => ({
-              target: popover.el
-                ? captureTarget({ el: popover.el, anchor: { x: popover.x, y: popover.y } })
-                : undefined,
-              captureViewport: { width: window.innerWidth, height: window.innerHeight },
-            })}
-            push={pushOp}
-            onClose={() => setPopover(null)}
-            media={{
-              upload: uploadFile,
-              resolveUrl: fileUrl,
-              voice: { transcribe: transcribeFile },
-              snapshot: popover.snapshot,
-            }}
-          />
-        )}
+        {popover && <Draft popover={popover} onClose={() => setPopover(null)} />}
       </div>
     </>
+  );
+}
+
+/** Its own component so scroll and reflow re-render the open card, not every pin beside it. */
+function Draft({ popover, onClose }: { popover: PopoverState; onClose: () => void }) {
+  scrollTick.value;
+  hostMutationTick.value;
+  const { target, captureViewport } = popover;
+  return (
+    <CommentPopover
+      at={{ x: popover.x, y: popover.y }}
+      anchorAt={toClient(applyAnchorDelta(target, { docX: popover.x, docY: popover.y }))}
+      capture={() => ({ target, captureViewport })}
+      push={pushOp}
+      onClose={onClose}
+      media={{
+        upload: uploadFile,
+        resolveUrl: fileUrl,
+        voice: { transcribe: transcribeFile },
+        snapshot: popover.snapshot,
+      }}
+    />
   );
 }

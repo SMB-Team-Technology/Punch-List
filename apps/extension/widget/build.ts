@@ -36,6 +36,8 @@ const SWAPS = new Map([
   [join(extRoot, 'components/PriorityMenu.tsx'), join(import.meta.dir, 'lite/PriorityMenu.tsx')],
   [join(extRoot, 'components/Tooltip.tsx'), join(import.meta.dir, 'lite/Tooltip.tsx')],
   [join(extRoot, 'components/BatchSwitch.tsx'), join(import.meta.dir, 'lite/BatchSwitch.tsx')],
+  [join(extRoot, 'lib/pin-drag.ts'), join(import.meta.dir, 'lite/pin-drag.ts')],
+  [join(extRoot, 'components/SiteSwitch.tsx'), join(import.meta.dir, 'lite/SiteSwitch.tsx')],
 ]);
 
 const swapModules: Plugin = {

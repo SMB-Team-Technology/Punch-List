@@ -12,6 +12,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  Globe,
   Grid3x3,
   GripVertical,
   Heart,
@@ -35,6 +36,7 @@ import {
   Share2,
   Square,
   SquareDashedMousePointer,
+  SquareSlash,
   Sun,
   Terminal,
   Trash2,
@@ -58,6 +60,7 @@ const iconMap = {
   comment: MessageCircle,
   selection: TypeOutline,
   area: BoxSelect,
+  redact: SquareSlash,
   eraser: Eraser,
   inspect: Crosshair,
   multiInspect: SquareDashedMousePointer,
@@ -89,6 +92,7 @@ const iconMap = {
   alert: CircleAlert,
   info: Info,
   copy: Copy,
+  globe: Globe,
   link: Link2,
 } satisfies Record<string, typeof MousePointer2>;
 

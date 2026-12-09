@@ -24,7 +24,14 @@ export const SUPPORT_PAID = 'paid';
  * The Polar checkout every support surface opens: pay what you want, $3 floor, $5 prefilled.
  * Buttons don't name the $5: Polar adds VAT on top, so an EU supporter is charged $6.15.
  */
-export const POLAR_CHECKOUT_URL = 'https://buy.polar.sh/polar_cl_DBsDl9Ufd2O0mOEodJrcrIDpuOu2iEc0UqG4w4cXdk2';
+const POLAR_CHECKOUT_URL = 'https://buy.polar.sh/polar_cl_DBsDl9Ufd2O0mOEodJrcrIDpuOu2iEc0UqG4w4cXdk2';
+
+/**
+ * The checkout tagged with where it was opened from. Polar keeps `reference_id` in the
+ * session's metadata, so the dashboard can split app clicks from site visits and fetchers.
+ */
+export const supportCheckoutUrl = (placement: string): string =>
+  `${POLAR_CHECKOUT_URL}?reference_id=${encodeURIComponent(placement)}`;
 
 /** Sent by the Worker and restated by `apps/site/public/_headers` for asset-served pages. */
 export const HSTS = 'max-age=63072000; includeSubDomains; preload';

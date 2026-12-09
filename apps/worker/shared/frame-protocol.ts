@@ -1,21 +1,14 @@
+import { pageAnchorSchema, selectionRectSchema, targetElementSchema } from '@marklayer/types/ops';
 import { z } from 'zod/mini';
-import { FIREWALL_IDS } from './proxy-errors';
+import { AGENT_COMMAND, FRAME_MESSAGE, PARENT_MESSAGE } from './frame-names';
+import { FIREWALL_IDS, PROXY_ERROR_LABELS } from './proxy-errors';
 
 /**
  * What crosses between a proxied page and the app that frames it. The proxy's injected
  * scripts interpolate these names and the viewer, Compare and DeviceOverview parse through
  * this module, so neither side holds its own copy of a string.
  */
-export const FRAME_MESSAGE = {
-  navigate: 'ml-navigate',
-  blocked: 'ml-blocked',
-  errors: 'ml-errors',
-  scroll: 'ml-scroll',
-  ready: 'ml-ready',
-  key: 'ml-key',
-} as const;
-
-export const PARENT_MESSAGE = { scrollSync: 'ml-scroll-sync', scrollTo: 'ml-scroll-to' } as const;
+export { AGENT_COMMAND, FRAME_MESSAGE, PARENT_MESSAGE };
 
 /** `document.documentElement.dataset[MARKLAYER_MARKER]`, stamped into the HTML, so present before paint. */
 export const MARKLAYER_MARKER = 'marklayer';
@@ -55,6 +48,43 @@ const keySchema = z.object({
   editable: z.boolean(),
 });
 
+/** The fields re-anchoring reads (`AnchorTarget`): all of a target the frame agent is sent. */
+export const anchorTargetSchema = z.object({
+  selector: z.string(),
+  tag: z.string(),
+  rect: z.optional(selectionRectSchema),
+  offsetX: z.optional(z.number()),
+  offsetY: z.optional(z.number()),
+  text: z.optional(z.string()),
+});
+
+/** One point the agent keeps resolved against the page: an op's anchor, or one corner of it. */
+export const anchorJobSchema = z.object({
+  id: z.string(),
+  target: z.optional(anchorTargetSchema),
+  pdf: z.optional(pageAnchorSchema),
+  docX: z.number(),
+  docY: z.number(),
+});
+export type AnchorJob = z.infer<typeof anchorJobSchema>;
+
+/** `AnchorDelta` for one job, in the page's document px: where its point is now and how far it moved. */
+export const anchorResultSchema = z.object({
+  id: z.string(),
+  x: z.number(),
+  y: z.number(),
+  dx: z.number(),
+  dy: z.number(),
+  scaleX: z.number(),
+  scaleY: z.number(),
+  strategy: z.nullable(z.enum(['primary', 'text', 'page'])),
+});
+export type AnchorResult = z.infer<typeof anchorResultSchema>;
+
+/** The framed page's own viewport: `clientWidth` stops short of a scrollbar, `width` does not. */
+export const frameViewportSchema = z.object({ width: z.number(), height: z.number(), clientWidth: z.number() });
+export type FrameViewport = z.infer<typeof frameViewportSchema>;
+
 export const frameMessageSchema = z.discriminatedUnion('type', [
   // `redirect`: the page sent itself away (a stub the proxy could not follow), not a click.
   z.object({ type: z.literal(FRAME_MESSAGE.navigate), url: z.string(), redirect: z.optional(z.boolean()) }),
@@ -69,11 +99,84 @@ export const frameMessageSchema = z.discriminatedUnion('type', [
   // Items stay unknown: `ingestPageErrors` validates each one, since the page controls them.
   z.object({ type: z.literal(FRAME_MESSAGE.errors), errors: z.array(z.unknown()) }),
   z.object({ type: z.literal(FRAME_MESSAGE.scroll), ratio: z.number() }),
-  z.object({ type: z.literal(FRAME_MESSAGE.ready) }),
+  // `url` is the page the frame now holds; absent from pages rendered before it was sent.
+  z.object({ type: z.literal(FRAME_MESSAGE.ready), url: z.optional(z.string()) }),
   keySchema,
+  // The frame agent (web/frame-agent): the first state is its hello, so hearing one means the proxy's scripts ran.
+  z.object({
+    type: z.literal(FRAME_MESSAGE.agentState),
+    /** Fresh per document, so a late word from the page the frame just left is not taken for the new one's. */
+    doc: z.string(),
+    readyState: z.enum(['loading', 'interactive', 'complete']),
+    /** The body has children: painted enough to show, whatever `readyState` claims. */
+    hasBody: z.boolean(),
+    /** doc.html's PDF or image, with no element tree for the element tools. */
+    isDocument: z.boolean(),
+  }),
+  z.object({ type: z.literal(FRAME_MESSAGE.agentScroll), x: z.number(), y: z.number(), innerHeight: z.number() }),
+  z.object({
+    type: z.literal(FRAME_MESSAGE.agentPointer),
+    kind: z.enum(['move', 'down', 'wheel']),
+    clientX: z.number(),
+    clientY: z.number(),
+    /** The page's scroll offset when the event fired, so a document Y never mixes two frames' worth of scroll. */
+    scrollY: z.number(),
+    button: z.number(),
+  }),
+  // The proxy's own error page for a frame request, so the viewer can name the failure without reading the body.
+  z.object({ type: z.literal(FRAME_MESSAGE.proxyError), label: z.enum(PROXY_ERROR_LABELS) }),
+  // Every job's position, pushed whenever any of them, or the viewport, changes.
+  z.object({
+    type: z.literal(FRAME_MESSAGE.anchorsResolved),
+    doc: z.string(),
+    results: z.array(anchorResultSchema),
+    viewport: frameViewportSchema,
+  }),
+  z.object({
+    type: z.literal(FRAME_MESSAGE.picked),
+    req: z.number(),
+    doc: z.string(),
+    target: z.optional(targetElementSchema),
+    pdf: z.optional(pageAnchorSchema),
+  }),
+  z.object({ type: z.literal(FRAME_MESSAGE.resolved), req: z.number(), doc: z.string(), result: anchorResultSchema }),
 ]);
 
 export type FrameMessage = z.infer<typeof frameMessageSchema>;
+
+/** What the viewer asks of the frame agent; the agent obeys only its parent at the app's origin. */
+export const agentCommandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal(AGENT_COMMAND.freeze), on: z.boolean() }),
+  z.object({ type: z.literal(AGENT_COMMAND.still) }),
+  z.object({ type: z.literal(AGENT_COMMAND.scrollBy), dx: z.number(), dy: z.number() }),
+  z.object({ type: z.literal(AGENT_COMMAND.scrollTo), top: z.number(), smooth: z.boolean() }),
+  z.object({ type: z.literal(AGENT_COMMAND.hideScrollbars) }),
+  z.object({ type: z.literal(AGENT_COMMAND.anchors), jobs: z.array(anchorJobSchema) }),
+  /** Bind the document point (x, y) to what is under it; `anchor` is the point stored, when it differs. */
+  z.object({
+    type: z.literal(AGENT_COMMAND.pick),
+    req: z.number(),
+    x: z.number(),
+    y: z.number(),
+    anchor: z.optional(z.object({ x: z.number(), y: z.number() })),
+    /** An empty spot binds to the body rather than to nothing, as a dragged pin does. */
+    orBody: z.boolean(),
+  }),
+  z.object({ type: z.literal(AGENT_COMMAND.resolve), req: z.number(), job: anchorJobSchema }),
+]);
+
+export type AgentCommand = z.infer<typeof agentCommandSchema>;
+
+/** Commands travel by `postMessage` alone, so they work the same once the frame is cross-origin. */
+export function tellFrameAgent({
+  frame,
+  command,
+}: {
+  frame: { readonly contentWindow: Pick<Window, 'postMessage'> | null } | null | undefined;
+  command: AgentCommand;
+}) {
+  frame?.contentWindow?.postMessage(command, proxyFrameOrigin());
+}
 
 export type ParentMessage =
   | { type: typeof PARENT_MESSAGE.scrollSync; on: boolean }
@@ -83,21 +186,27 @@ interface FrameLike {
   readonly contentWindow: object | null;
 }
 
+/** Where proxied pages are served from: the app's own origin until they move to one of their own. */
+export const proxyFrameOrigin = (): string => globalThis.location?.origin ?? '';
+
 /**
- * The one listener for frame messages. Anything that is not from one of `frames`, or does
- * not parse, never reaches `handler`. `frames` is read per event because refs change.
+ * The one listener for frame messages. Anything that is not from one of `frames` at `origin`,
+ * or does not parse, never reaches `handler`. `frames` is read per event because refs change.
  */
 export function onFrameMessage<F extends FrameLike>({
   frames,
+  origin,
   handler,
   host = window,
 }: {
   frames: () => ReadonlyArray<F | null | undefined>;
+  /** The framed document's origin. `source` alone passes a frame that navigated somewhere else. */
+  origin: string;
   handler: (delivery: { message: FrameMessage; frame: F }) => void;
   host?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
 }): () => void {
   const listener = (e: Event) => {
-    if (!(e instanceof MessageEvent) || !e.source) return;
+    if (!(e instanceof MessageEvent) || !e.source || e.origin !== origin) return;
     const frame = frames().find((candidate) => candidate?.contentWindow === e.source);
     if (!frame) return;
     const parsed = frameMessageSchema.safeParse(e.data);

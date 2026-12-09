@@ -7,11 +7,13 @@ import type { DrawOp } from '@ext/lib/types';
 import { uploadPath } from '@marklayer/brand/links';
 import { postBody, postJson } from '@marklayer/types/http';
 import { transcribeResponseSchema } from '@marklayer/types/uploads';
-import { batch, signal } from '@preact/signals';
+import { batch, computed, signal } from '@preact/signals';
 import { nanoid } from 'nanoid';
 import { CLAUDE_APP_ADVICE, isClaudeAppUrl } from '../shared/claude-app';
+import { isRestrictedUrl, RESTRICTED_SITE_MESSAGE } from '../shared/restricted-hosts';
 import { unwrapSafeLink } from '../shared/safe-link';
 import { capture } from './analytics';
+import { siteCommentsFor } from './pageMatch';
 import { cleanPageUrl, pageKey } from './pageUrl';
 import { iframeScrollY } from './viewer-state';
 
@@ -35,6 +37,14 @@ export const projectPages = signal<ProjectPage[]>([]);
 export const currentPageIdx = signal(0);
 /** True while the project is loading or a page is being added. */
 export const projectLoading = signal(false);
+
+/**
+ * Site-wide comments from the project's other pages. Read from each page's cached ops, so one a
+ * peer leaves elsewhere while this page is open arrives with the next load, not live.
+ */
+export const siteComments = computed(() =>
+  projectId.value ? siteCommentsFor({ pages: projectPages.value, current: currentPageIdx.value }) : [],
+);
 
 /** Single-page share state — set when on `/s/:id`. */
 export const annotationId = signal('');
@@ -214,6 +224,14 @@ export async function removeProjectPage(i: number): Promise<boolean> {
   return ok;
 }
 
+/** Toasts and reports a URL the proxy will refuse, before a room is ever created for it. */
+function refuseRestricted({ url, source }: { url: string; source: string }): boolean {
+  if (!isRestrictedUrl(url)) return false;
+  capture('page_open_refused', { reason: 'restricted-site', source });
+  showToast(RESTRICTED_SITE_MESSAGE, { type: 'error', duration: 8000 });
+  return true;
+}
+
 /** Append `url` to the open project and show it, or show the page that already has it. Null on failure. */
 export async function addProjectPage(raw: string): Promise<'added' | 'existing' | null> {
   const pid = projectId.value;
@@ -221,6 +239,7 @@ export async function addProjectPage(raw: string): Promise<'added' | 'existing' 
   // first is in flight left an orphaned copy of the page behind.
   if (!pid || projectLoading.value) return null;
   const url = cleanPageUrl(raw);
+  if (refuseRestricted({ url, source: 'project_tabs' })) return null;
   // The same page twice would split its annotations across two rooms; `/about` and `/about/` are one page.
   const key = pageKey(url);
   const existing = projectPages.value.findIndex((p) => p.url !== null && pageKey(p.url) === key);
@@ -274,6 +293,7 @@ export async function navigateTo({
     showToast(`Claude artifacts only open inside claude.ai. ${CLAUDE_APP_ADVICE}`, { type: 'error', duration: 8000 });
     return;
   }
+  if (refuseRestricted({ url, source })) return;
   const pid = projectId.value;
   const currentUrl = pageUrl.value;
   // A link back to the page already open (a logo, a "home" link) is no new page.

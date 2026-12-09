@@ -6,11 +6,18 @@ import { antHash, hostedEntryPath, isHostedPagePath, isUploadPath, parseHostedPa
  * it, since a bare path is not a fetchable url. A remote url goes to the proxy,
  * which redirects to the same viewer if what comes back is a PDF or an image.
  */
-export function frameSrc({ url }: { url: string }): string {
+export function frameSrc({
+  url,
+  appOrigin = globalThis.location?.origin,
+}: {
+  url: string;
+  appOrigin?: string;
+}): string {
   // An uploaded page is already rendered for the frame on this origin.
   if (isHostedPagePath(url)) return url;
-  const route = isUploadPath(url) ? '/doc' : '/proxy';
-  return `${route}?url=${encodeURIComponent(url)}`;
+  if (!isUploadPath(url)) return `/proxy?url=${encodeURIComponent(url)}`;
+  // The document viewer reports to `origin`, which stops being its own once pages move off the app's.
+  return `/doc?${new URLSearchParams(appOrigin ? { url, origin: appOrigin } : { url })}`;
 }
 
 /** Where a link clicked in the frame leads: one between a zip's pages arrives absolute, and is kept as its `/h/` path. */
@@ -39,20 +46,4 @@ export function bytesUrl({ url, origin }: { url: string; origin: string }): stri
   proxyUrl.searchParams.set('url', url);
   proxyUrl.searchParams.set('raw', '1');
   return proxyUrl.toString();
-}
-
-function injectStyle({ doc, css }: { doc: Document; css: string }): void {
-  const style = doc.createElement('style');
-  style.textContent = css;
-  doc.head?.appendChild(style);
-}
-
-/** Stops a same-origin frame's page from scrolling, so the wheel chains to the host instead. */
-export function stillFrame(doc: Document): void {
-  injectStyle({ doc, css: 'html,body{overflow:hidden !important}' });
-}
-
-/** Hides a same-origin frame's scrollbars but leaves it scrollable, for a page we scroll ourselves. */
-export function hideScrollbars(doc: Document): void {
-  injectStyle({ doc, css: '*{scrollbar-width:none !important}*::-webkit-scrollbar{display:none !important}' });
 }

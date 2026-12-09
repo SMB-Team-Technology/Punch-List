@@ -1,10 +1,17 @@
 import { buildAnnotationsPrompt, openAnnotationCount } from '@marklayer/agent-tools/prompt';
 import {
   applyOpPatch,
+  type CaptureViewport,
+  canBeSiteWide,
   isAnnotationOp,
   isReviewOp,
   isSettled,
+  type PageAnchor,
+  type Point,
   resolveOpStatus,
+  scrubUnderRedactions,
+  storedRedactionBox,
+  type TargetElement,
   toggleReaction,
   translateOp,
 } from '@marklayer/types/ops';
@@ -26,11 +33,14 @@ import type {
   AreaOp,
   CommentOp,
   CommentPriority,
+  CommentScope,
   CommentStatus,
   DrawOp,
   InspectOp,
   Mention,
+  RedactOp,
   SelectionOp,
+  SelectionRect,
 } from './types';
 
 let drafts: DraftStore | null = null;
@@ -159,6 +169,7 @@ export const comments = computed(() => _opIndex.value.allComments);
 export const selections = computed(() => _opIndex.value.allSelections);
 export const areas = computed(() => _opIndex.value.allAreas);
 export const inspects = computed(() => _opIndex.value.allInspects);
+export const redacts = computed(() => operations.value.filter((op): op is RedactOp => op.tool === 'redact'));
 export const rootComments = computed(() => _opIndex.value.roots);
 
 export function getReplies(parentId: string): CommentOp[] {
@@ -177,8 +188,39 @@ export function pushOp(op: DrawOp): 'held' | 'sent' | 'refused' {
   return 'sent';
 }
 
-/** Every op this person authors carries who: ⌘Z and a rename both find their work by `authorId`. */
-const signedOp = (op: DrawOp): DrawOp => (isSigned(op) ? op : { ...op, ...signedBy() });
+let placeRedactions: (() => SelectionRect[]) | null = null;
+
+/** The host's live placement of the room's redactions, in document px; returns its removal. */
+export function provideRedactionBoxes(place: () => SelectionRect[]): () => void {
+  placeRedactions = place;
+  return () => {
+    if (placeRedactions === place) placeRedactions = null;
+  };
+}
+
+/** A box over any page, for when the live placement fails: scrub rather than guess. */
+const EVERYWHERE: SelectionRect = { x: -1e9, y: -1e9, width: 2e9, height: 2e9 };
+
+/** Stored and live boxes both, so a redaction that moved with its element still scrubs. */
+function redactionBoxesNow(): SelectionRect[] {
+  const stored = redacts.peek().map(storedRedactionBox);
+  if (!stored.length) return stored;
+  try {
+    return [...stored, ...(placeRedactions?.() ?? [])];
+  } catch {
+    return [EVERYWHERE];
+  }
+}
+
+/**
+ * Every op this person authors carries who: ⌘Z and a rename both find their work by
+ * `authorId`. And none carries page content from under a redaction: this is the one
+ * door both hosts' new ops pass through.
+ */
+const signedOp = (raw: DrawOp): DrawOp => {
+  const op = scrubUnderRedactions({ op: raw, boxes: redactionBoxesNow() });
+  return isSigned(op) ? op : { ...op, ...signedBy() };
+};
 
 /** When each op landed on the shared batch clock, so ⌘Z can tell a held note from a newer stroke. */
 const committedAt = new Map<string, number>();
@@ -267,6 +309,41 @@ export function patchOp({ opId, patch }: { opId: string; patch: Record<string, u
   return applyChange({ type: 'update_op', opId, patch }, { origin: 'local' });
 }
 
+/**
+ * The patch that re-anchors a dropped pin. Null when the drop lost an anchor kind the
+ * pin had: an unset key never survives JSON, so peers would keep the old anchor and
+ * draw the pin back where it was.
+ */
+export function pinMovePatch({
+  op,
+  to,
+  anchors,
+  captureViewport,
+}: {
+  op: Pick<CommentOp, 'target' | 'pdf'>;
+  to: Point;
+  anchors: { target?: TargetElement; pdf?: PageAnchor };
+  captureViewport: CaptureViewport;
+}): Record<string, unknown> | null {
+  if ((op.target && !anchors.target) || (op.pdf && !anchors.pdf)) return null;
+  return { x: to.x, y: to.y, ...anchors, captureViewport };
+}
+
+/** Re-anchor a dropped pin here and on the wire. False when refused, or when the drop lost the pin's anchor. */
+export function movePin({ opId, ...drop }: { opId: string } & Omit<Parameters<typeof pinMovePatch>[0], 'op'>): boolean {
+  const op = operations.value.find((o) => o.id === opId);
+  if (op?.tool !== 'comment') return false;
+  const patch = pinMovePatch({ op, ...drop });
+  if (!patch) return false;
+  // A pin dropped onto a redaction must not carry the hidden element's text out, as a new one would not.
+  const scrubbed = scrubUnderRedactions({
+    op: { ...op, ...drop.anchors, x: drop.to.x, y: drop.to.y },
+    boxes: redactionBoxesNow(),
+  });
+  const target = 'target' in scrubbed ? scrubbed.target : undefined;
+  return patchOp({ opId, patch: target ? { ...patch, target } : patch });
+}
+
 /** Toggle the local user's emoji on a comment or reply; the whole list ships as the patch. */
 export function toggleOpReaction({ opId, emoji }: { opId: string; emoji: string }) {
   const op = operations.value.find((o) => o.id === opId);
@@ -282,6 +359,14 @@ export function setOpPriority({ opId, priority }: { opId: string; priority: Comm
   if (!op || !isAnnotationOp(op) || (op.priority ?? null) === priority) return;
   if (!applyChange({ type: 'update_op', opId, patch: { priority } }, { origin: 'local' })) return;
   track('annotation_prioritized', { priority: priority ?? 'none' });
+}
+
+/** Show a comment on every page of its site, or only its own again. It needs an element to find there. */
+export function setOpScope({ opId, scope }: { opId: string; scope: CommentScope }) {
+  const op = operations.value.find((o) => o.id === opId);
+  if (!op || !canBeSiteWide(op) || (op.scope ?? 'page') === scope) return;
+  if (!applyChange({ type: 'update_op', opId, patch: { scope } }, { origin: 'local' })) return;
+  track('comment_scope_set', { scope });
 }
 
 /** Assign the annotation's thread to a person by display name; null clears it. */

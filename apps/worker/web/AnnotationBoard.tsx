@@ -3,6 +3,7 @@ import { Avatar } from '@ext/components/Avatar';
 import { CheckMark } from '@ext/components/CommentTriage';
 import { MentionText } from '@ext/components/MentionText';
 import { PriorityBadge } from '@ext/components/PriorityPicker';
+import { SiteLabel } from '@ext/components/SiteSwitch';
 import { StatusDot } from '@ext/components/StatusDot';
 import { geist } from '@ext/lib/geist';
 import { glass } from '@ext/lib/glass';
@@ -14,12 +15,14 @@ import { getCommentStatus, STATUS_LABELS } from '@ext/lib/status-ui';
 import { timeAgo } from '@ext/lib/time';
 import type { AnnotationOp } from '@ext/lib/types';
 import { displayHost } from '@marklayer/brand/links';
+import { agentLabel, isAgentAuthored, isAgentPeer } from '@marklayer/types/agents';
 import {
   COMMENT_PRIORITIES,
   type CommentStatus,
   commentStatusSchema,
   type DeviceMode,
   deviceModeSchema,
+  isSiteWide,
 } from '@marklayer/types/ops';
 import { cn } from '@marklayer/ui/cn';
 import { signal } from '@preact/signals';
@@ -116,13 +119,23 @@ function matchesFilter(card: BoardCard): boolean {
  * people in the room, and anyone who wrote or holds a card on this board. The
  * last two keep an absent teammate assignable from the board they worked on.
  */
-function rosterFor(cards: BoardCard[]): Map<string, string> {
-  const roster = new Map<string, string>([[localUser.name, localUser.color]]);
-  for (const p of peers.value.values()) if (p.name && !roster.has(p.name)) roster.set(p.name, p.color);
-  for (const { op } of cards) if (op.author && !roster.has(op.author)) roster.set(op.author, op.color);
-  for (const { op } of cards) if (op.assignee && !roster.has(op.assignee)) roster.set(op.assignee, FALLBACK_COLOR);
+function rosterFor(cards: BoardCard[]): Roster {
+  const roster: Roster = new Map([[localUser.name, { color: localUser.color }]]);
+  for (const p of peers.value.values()) {
+    if (p.name && !roster.has(p.name)) roster.set(p.name, { color: p.color, agent: isAgentPeer(p.id) });
+  }
+  for (const { op } of cards) {
+    if (op.author && !roster.has(op.author)) roster.set(op.author, { color: op.color, agent: isAgentAuthored(op) });
+  }
+  for (const { op } of cards)
+    if (op.assignee && !roster.has(op.assignee)) roster.set(op.assignee, { color: FALLBACK_COLOR });
   return roster;
 }
+
+/** Keyed by name, which for an agent is its id — so `agent` is enough to draw its mark. */
+type Roster = Map<string, { color: string; agent?: boolean }>;
+
+const shownName = (name: string, agent?: boolean) => (agent ? agentLabel(name) : name);
 
 // Fixed height, so a row with an avatar and a row without one are the same row.
 const itemCls = cn(
@@ -173,7 +186,7 @@ function BoardMenu({
   );
 }
 
-function CardMenu({ card, roster, onOpen }: { card: BoardCard; roster: Map<string, string>; onOpen: () => void }) {
+function CardMenu({ card, roster, onOpen }: { card: BoardCard; roster: Roster; onOpen: () => void }) {
   return (
     <BoardMenu
       label={`Actions for ${card.label}`}
@@ -228,12 +241,12 @@ function CardMenu({ card, roster, onOpen }: { card: BoardCard; roster: Map<strin
             Unassigned
             <CheckMark />
           </Menu.RadioItem>
-          {[...roster].map(([name, color]) => (
+          {[...roster].map(([name, { color, agent }]) => (
             <Menu.RadioItem key={name} value={name} closeOnClick className={itemCls}>
               <Lead>
-                <Avatar name={name} color={color} size="sm" />
+                <Avatar name={name} color={color} agent={agent ? name : undefined} size="sm" />
               </Lead>
-              <span class="min-w-0 truncate">{name === localUser.name ? `${name} (you)` : name}</span>
+              <span class="min-w-0 truncate">{name === localUser.name ? `${name} (you)` : shownName(name, agent)}</span>
               <CheckMark />
             </Menu.RadioItem>
           ))}
@@ -268,7 +281,7 @@ function Card({
   onOpen,
 }: {
   card: BoardCard;
-  roster: Map<string, string>;
+  roster: Roster;
   readonly: boolean;
   onOpen: () => void;
 }) {
@@ -293,7 +306,8 @@ function Card({
    * separates "released a drag here" from "clicked here".
    */
   const draggedAt = useRef(0);
-  const author = op.author || 'Anonymous';
+  const agent = isAgentAuthored(op) ? op.author : undefined;
+  const author = agent ? agentLabel(agent) : op.author || 'Anonymous';
   const DeviceIcon = DEVICE_ICONS[deviceOf(op)];
   // The content is drawn under `aria-hidden`, so this one label is the whole card to a screen reader.
   const spoken = [
@@ -302,7 +316,8 @@ function Card({
     op.tool === 'selection' && op.suggestion && `Replace "${op.text}" with "${op.suggestion}"`,
     STATUS_LABELS[card.status],
     op.priority && `${op.priority} priority`,
-    op.assignee && `Assigned to ${op.assignee}`,
+    isSiteWide(op) && 'Site-wide',
+    op.assignee && `Assigned to ${shownName(op.assignee, roster.get(op.assignee)?.agent)}`,
     card.replies > 0 && `${card.replies} repl${card.replies === 1 ? 'y' : 'ies'}`,
     op.tool === 'comment' && op.voice && 'Voice note',
     op.tool === 'comment' && op.video && 'Video',
@@ -371,7 +386,7 @@ function Card({
       <div class="pointer-events-none relative">
         <div class="flex items-center gap-2">
           <span class="flex min-w-0 items-center gap-2" aria-hidden="true">
-            <Avatar name={author} color={op.color} size="md" />
+            <Avatar name={author} color={op.color} agent={agent} size="md" />
             <span class="min-w-0 truncate text-meta font-medium text-(--ds-gray-1000)">{author}</span>
             <span class="shrink-0 text-meta tabular-nums text-(--ds-gray-900)">{timeAgo(op.ts)}</span>
           </span>
@@ -394,6 +409,7 @@ function Card({
 
         <div aria-hidden="true" class="mt-2.5 flex h-4 items-center gap-3 text-meta text-(--ds-gray-900)">
           <span class="shrink-0">{card.label}</span>
+          {isSiteWide(op) && <SiteLabel class="shrink-0" />}
           {op.priority && <PriorityBadge priority={op.priority} class="shrink-0" />}
           {card.replies > 0 && (
             <span class="flex shrink-0 items-center gap-1 tabular-nums">
@@ -411,7 +427,12 @@ function Card({
           )}
           {op.assignee && (
             <span class="ml-auto shrink-0">
-              <Avatar name={op.assignee} color={roster.get(op.assignee) ?? FALLBACK_COLOR} size="sm" />
+              <Avatar
+                name={op.assignee}
+                color={roster.get(op.assignee)?.color ?? FALLBACK_COLOR}
+                agent={roster.get(op.assignee)?.agent ? op.assignee : undefined}
+                size="sm"
+              />
             </span>
           )}
         </div>
@@ -429,7 +450,7 @@ function Column({
 }: {
   status: CommentStatus;
   cards: BoardCard[];
-  roster: Map<string, string>;
+  roster: Roster;
   readonly: boolean;
   onOpen: (card: BoardCard) => void;
 }) {

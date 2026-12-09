@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { classifyProxyError, identifyFirewall, PROXY_ERRORS } from '../../shared/proxy-errors';
+import { frameMessageSchema } from '../../shared/frame-protocol';
+import { identifyFirewall, PROXY_ERRORS } from '../../shared/proxy-errors';
+import { isRestrictedUrl } from '../../shared/restricted-hosts';
 import { FakeExecutionContext, fakeEnv } from '../test-env';
 import { isChallenged, isRefusedSubResource } from './challenge';
 import { fetchPage, peekBody } from './fetch';
@@ -300,7 +302,9 @@ describe("GET /proxy — a stranger's non-HTML bytes", () => {
       type: 'application/pdf',
     });
     expect(res.status).toBe(302);
-    expect(res.headers.get('location')).toBe('/doc?url=https%3A%2F%2Fexample.com%2Fa.pdf');
+    expect(res.headers.get('location')).toBe(
+      '/doc?url=https%3A%2F%2Fexample.com%2Fa.pdf&origin=http%3A%2F%2Flocalhost',
+    );
   });
 });
 
@@ -319,7 +323,7 @@ describe('GET /proxy — a Claude artifact link', () => {
       },
     });
     expect(res.status).toBe(422);
-    expect(classifyProxyError(await res.text())).toBe('claude-app');
+    expect(await res.text()).toBe(PROXY_ERRORS.claudeApp.message);
     expect(fetched).toBe(false);
   });
 });
@@ -602,21 +606,36 @@ describe('sub-requests carry the same bound as the page', () => {
   });
 });
 
-describe('classifying what the proxy served', () => {
-  test('every error it can serve has a label, so none reports as unrecognized', () => {
-    for (const { message, label } of Object.values(PROXY_ERRORS)) expect(classifyProxyError(message)).toBe(label);
-  });
-
-  test('a rate-limited page says so', async () => {
-    const env = fakeEnv({ FETCH_LIMITER: { limit: async () => ({ success: false }) } });
-    const res = await proxy.request(
+describe('naming what the proxy served', () => {
+  const rateLimited = (headers: Record<string, string>) =>
+    proxy.request(
       `/proxy?url=${encodeURIComponent('https://example.com/')}`,
-      {},
-      env,
+      { headers },
+      fakeEnv({ FETCH_LIMITER: { limit: async () => ({ success: false }) } }),
       new FakeExecutionContext(),
     );
+
+  test('a rate-limited fetch says so, in plain text to anything but a frame', async () => {
+    const res = await rateLimited({});
     expect(res.status).toBe(429);
-    expect(classifyProxyError(await res.text())).toBe('too-many-requests');
+    expect(await res.text()).toBe(PROXY_ERRORS.tooManyRequests.message);
+  });
+
+  // The viewer cannot read a frame's body once the page has its own origin; the label is all it gets.
+  test('a frame is posted the error label, to this origin only', async () => {
+    const res = await rateLimited({ 'Sec-Fetch-Dest': 'iframe' });
+    expect(res.status).toBe(429);
+    const posted: Array<{ message: unknown; target: string }> = [];
+    const script = (await res.text()).match(/<script>(.*)<\/script>/s)?.[1] ?? '';
+    new Function('window', script)({
+      parent: { postMessage: (message: unknown, target: string) => posted.push({ message, target }) },
+    });
+    expect(posted).toHaveLength(1);
+    expect(frameMessageSchema.parse(posted[0]?.message)).toEqual({
+      type: 'ml-proxy-error',
+      label: 'too-many-requests',
+    });
+    expect(posted[0]?.target).toBe(new URL(res.url || 'http://localhost').origin);
   });
 });
 
@@ -696,5 +715,72 @@ describe('/px paths carry the scheme', () => {
     expect(body).toContain('src="http://localhost/px/http/plain.example/a.png"');
     expect(body).toContain('src="http://localhost/px/plain.example/b.png"');
     expect(body).toContain('url(http://localhost/px/http/plain.example/c.png)');
+  });
+});
+
+describe('restricted sites', () => {
+  afterEach(() => {
+    globalThis.fetch = realFetchForRoutes;
+  });
+
+  const html = () => new Response('<!doctype html><html></html>', { headers: { 'content-type': 'text/html' } });
+
+  test('/proxy refuses them without ever fetching', async () => {
+    let fetched = false;
+    const res = await getProxy({
+      query: `url=${encodeURIComponent('https://m.youtube.com/watch?v=1')}`,
+      respond: () => {
+        fetched = true;
+        return html();
+      },
+    });
+    expect(res.status).toBe(422);
+    expect(await res.text()).toBe(PROXY_ERRORS.restricted.message);
+    expect(fetched).toBe(false);
+  });
+
+  test('/proxy refuses a redirect that lands on one', async () => {
+    const res = await getProxy({
+      query: `url=${encodeURIComponent('https://short.example/abc')}`,
+      respond: () => {
+        const landed = html();
+        Object.defineProperty(landed, 'url', { value: 'https://www.youtube.com/watch?v=1' });
+        return landed;
+      },
+    });
+    expect(res.status).toBe(422);
+    expect(await res.text()).toBe(PROXY_ERRORS.restricted.message);
+  });
+
+  test('/px cannot be used to step around the /proxy refusal', async () => {
+    let fetched = false;
+    globalThis.fetch = Object.assign(
+      async () => {
+        fetched = true;
+        return html();
+      },
+      { preconnect: realFetchForRoutes.preconnect },
+    );
+    for (const path of ['/px/https/www.pornhub.com/', '/px/poki.com/', '/px/https/site.xxx/']) {
+      const res = await proxy.request(path, {}, fakeEnv(), new FakeExecutionContext());
+      expect(res.status).toBe(422);
+    }
+    expect(fetched).toBe(false);
+  });
+
+  test('match the host exactly, not by substring', () => {
+    for (const url of [
+      'https://notyoutube.com/',
+      'https://youtube.com.example.org/',
+      'https://example.com/?u=tiktok.com',
+    ])
+      expect(isRestrictedUrl(url)).toBe(false);
+    for (const url of [
+      'https://YouTube.com',
+      'https://www.tiktok.com./',
+      'https://youtube.com../',
+      'https://TikTok.com/?docs.google.com/',
+    ])
+      expect(isRestrictedUrl(url)).toBe(true);
   });
 });

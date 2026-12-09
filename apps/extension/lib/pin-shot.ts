@@ -1,8 +1,10 @@
+import { paintRedactions, shootRedacted } from './redact';
+
 /**
  * The screenshot every new comment carries: the page around its pin, as an ordinary
  * image attachment, so an integration or an agent sees what the pin points at without
- * opening the page. Taking it is best effort: any failure resolves to null and the
- * comment posts without it.
+ * opening the page. Taken at the click but uploaded only on Post, so a cancelled draft
+ * sends nothing. Best effort: any failure resolves to null and the comment posts without it.
  */
 
 export interface Box {
@@ -14,7 +16,7 @@ export interface Box {
 
 /** CSS px kept around a pin: the element it names plus enough of its surroundings to place it. */
 const SHOT_SIZE = { width: 800, height: 500 };
-/** Holds Post for at most this long: a stalled capture or upload must not keep a comment from posting. */
+/** A stalled capture or upload gives up after this long, so it never holds a comment back. */
 const SHOT_TIMEOUT_MS = 10_000;
 const MAX_DIMENSION = 1600;
 const JPEG_QUALITY = 0.82;
@@ -39,15 +41,21 @@ export function pinCrop({ pin, viewport }: { pin: { x: number; y: number }; view
   };
 }
 
-/** Downscale, let `draw` mark the shot in crop CSS px × `perCssPx`, and re-encode as JPEG for the anonymous `/f`. */
+/**
+ * Downscale, let `draw` mark the shot in crop CSS px × `perCssPx`, paint `redactions`
+ * (in the crop's coordinates) over everything, and re-encode as JPEG for the anonymous
+ * `/f`. Required, not optional, so no shot path can reach an upload without deciding.
+ */
 export async function encodeShot({
   image,
   crop,
   draw,
+  redactions,
 }: {
   image: ImageBitmap;
   crop: Box;
   draw: (ctx: CanvasRenderingContext2D, perCssPx: number) => void;
+  redactions: readonly Box[];
 }): Promise<Blob | null> {
   const scale = Math.min(1, MAX_DIMENSION / Math.max(image.width, image.height));
   const canvas = document.createElement('canvas');
@@ -57,18 +65,20 @@ export async function encodeShot({
   if (!ctx) return null;
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
   image.close();
-  draw(ctx, canvas.width / crop.width);
+  const perCssPx = canvas.width / crop.width;
+  draw(ctx, perCssPx);
+  paintRedactions({ ctx, boxes: redactions, crop, perCssPx });
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY));
 }
 
 /** Resolves to `run`'s result, or null on rejection or after `timeoutMs`; never rejects. */
-export function settleWithin({
+export function settleWithin<T>({
   run,
   timeoutMs = SHOT_TIMEOUT_MS,
 }: {
-  run: () => Promise<string | null>;
+  run: () => Promise<T | null>;
   timeoutMs?: number;
-}): Promise<string | null> {
+}): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), timeoutMs);
@@ -77,16 +87,16 @@ export function settleWithin({
 }
 
 /**
- * Shoot, mark, encode and upload the area around a pin, ending in an upload id. Never
- * rejects, and gives up after `timeoutMs`: the composer queues this like a pasted image,
- * so a hang here would otherwise hold its Post button.
+ * Shoot, mark and encode the area around a pin, redactions painted in, ending in a JPEG
+ * held in memory: the composer uploads it only when the comment is posted. Never rejects,
+ * and gives up after `timeoutMs`.
  */
 export function snapshotPin({
   shoot,
   pin,
   viewport,
   color,
-  upload,
+  redactions,
   timeoutMs,
 }: {
   /** The pixels of `crop` with no MarkLayer UI in them, at whatever density the platform gives. */
@@ -95,9 +105,10 @@ export function snapshotPin({
   /** The visible area, in `pin`'s coordinates; only what the author could see is shot. */
   viewport: Box;
   color: string;
-  upload: (file: Blob) => Promise<string | null>;
+  /** Redaction boxes in `pin`'s coordinates; a throw here drops the shot rather than keeping it bare. */
+  redactions: () => Box[];
   timeoutMs?: number;
-}): Promise<string | null> {
+}): Promise<Blob | null> {
   const crop = pinCrop({ pin, viewport });
   const drawPin = (ctx: CanvasRenderingContext2D, perCssPx: number) => {
     ctx.beginPath();
@@ -108,11 +119,10 @@ export function snapshotPin({
     ctx.strokeStyle = '#ffffff';
     ctx.stroke();
   };
-  const run = async (): Promise<string | null> => {
+  const run = async (): Promise<Blob | null> => {
     if (crop.width < 1 || crop.height < 1) return null;
-    const image = await shoot(crop);
-    const jpeg = await encodeShot({ image, crop, draw: drawPin });
-    return jpeg ? upload(jpeg) : null;
+    const { image, boxes } = await shootRedacted({ shoot: () => shoot(crop), redactions });
+    return encodeShot({ image, crop, draw: drawPin, redactions: boxes });
   };
   return settleWithin({ run, timeoutMs });
 }

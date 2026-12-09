@@ -8,13 +8,16 @@ import { MentionTextarea, useMentions } from '@ext/components/MentionTextarea';
 import { PriorityBadge } from '@ext/components/PriorityPicker';
 import { Reactions } from '@ext/components/Reactions';
 import { SuggestionDiff } from '@ext/components/SelectionEdit';
+import { SiteLabel } from '@ext/components/SiteSwitch';
 import { StatusDot } from '@ext/components/StatusDot';
+import { Toggle } from '@ext/components/Toggle';
 import { composerCls, textareaBareCls } from '@ext/lib/buttons';
 import { replyRequest } from '@ext/lib/checkFix';
 import { geist } from '@ext/lib/geist';
 import { glass } from '@ext/lib/glass';
+import { host } from '@ext/lib/host-config';
 import { localUser } from '@ext/lib/identity';
-import { getReplies, pushReply, setOpPriority } from '@ext/lib/ops';
+import { getReplies, pushReply, setOpPriority, setOpScope } from '@ext/lib/ops';
 import { color } from '@ext/lib/prefs';
 import { PRIORITY_LEVELS, PRIORITY_META } from '@ext/lib/priority';
 import { fileUrl, uploadFile } from '@ext/lib/share';
@@ -22,7 +25,8 @@ import { getCommentStatus, STATUS_LABELS } from '@ext/lib/status-ui';
 import { timeAgo } from '@ext/lib/time';
 import { copyText, toast } from '@ext/lib/toasts';
 import type { AnnotationOp, CommentPriority, DrawOp } from '@ext/lib/types';
-import { isAnchorableOp, isAnnotationOp } from '@marklayer/types/ops';
+import { agentLabel, isAgentAuthored } from '@marklayer/types/agents';
+import { canBeSiteWide, isAnchorableOp, isAnnotationOp, isSiteWide } from '@marklayer/types/ops';
 import { cn } from '@marklayer/ui/cn';
 import { useSignalEffect } from '@preact/signals';
 import { ClipboardCopy, Crosshair, Minus } from 'lucide-preact';
@@ -103,6 +107,12 @@ function TriageSummary({ op }: { op: AnnotationOp }) {
           <PriorityBadge priority={priority} />
         </div>
       )}
+      {isSiteWide(op) && (
+        <div class={fact}>
+          <span class={geist.sectionLabel}>Scope</span>
+          <SiteLabel />
+        </div>
+      )}
     </div>
   );
 }
@@ -170,6 +180,25 @@ function PriorityRow({ op }: { op: AnnotationOp }) {
         })}
       </div>
     </div>
+  );
+}
+
+/** Whether a comment follows its element to the project's other pages. Offered only where it could. */
+function ScopeRow({ op }: { op: AnnotationOp }) {
+  if (!host.capabilities.siteScope() || !canBeSiteWide(op)) return null;
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: Base UI renders the switch as a button inside the label.
+    <label class="px-4 py-3 border-b border-(--ds-gray-alpha-400) flex items-center justify-between gap-3">
+      <span class="flex flex-col gap-0.5">
+        <span class={geist.sectionLabel}>Site-wide</span>
+        <span class="text-meta text-(--ds-gray-900)">Shows on every page that has this element</span>
+      </span>
+      <Toggle
+        size="sm"
+        checked={isSiteWide(op)}
+        onChange={(on) => setOpScope({ opId: op.id, scope: on ? 'site' : 'page' })}
+      />
+    </label>
   );
 }
 
@@ -266,25 +295,30 @@ function Replies({ op }: { op: { id: string; x: number; y: number } }) {
           {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
         </span>
       )}
-      {replies.map((reply) => (
-        <div key={reply.id} class="flex gap-2 py-2">
-          <Avatar name={reply.author || '?'} color={reply.color} size="sm" style={{ marginTop: 2 }} />
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2">
-              <span class="text-meta text-(--ds-gray-1000) font-semibold truncate">{reply.author || 'Anonymous'}</span>
-              <span class="text-meta text-(--ds-gray-900) tabular-nums">{timeAgo(reply.ts)}</span>
+      {replies.map((reply) => {
+        const agent = isAgentAuthored(reply) ? reply.author : undefined;
+        return (
+          <div key={reply.id} class="flex gap-2 py-2">
+            <Avatar name={reply.author || '?'} color={reply.color} agent={agent} size="sm" style={{ marginTop: 2 }} />
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="text-meta text-(--ds-gray-1000) font-semibold truncate">
+                  {agent ? agentLabel(agent) : reply.author || 'Anonymous'}
+                </span>
+                <span class="text-meta text-(--ds-gray-900) tabular-nums">{timeAgo(reply.ts)}</span>
+              </div>
+              <p
+                class="text-ui text-(--ds-gray-1000) leading-relaxed m-0 mt-0.5"
+                style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}
+              >
+                <MentionText text={reply.text} mentions={reply.mentions} />
+              </p>
+              {reply.attachments && <AttachmentGallery ids={reply.attachments} resolveUrl={fileUrl} />}
+              <Reactions class="mt-1.5" opId={reply.id} reactions={reply.reactions} />
             </div>
-            <p
-              class="text-ui text-(--ds-gray-1000) leading-relaxed m-0 mt-0.5"
-              style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}
-            >
-              <MentionText text={reply.text} mentions={reply.mentions} />
-            </p>
-            {reply.attachments && <AttachmentGallery ids={reply.attachments} resolveUrl={fileUrl} />}
-            <Reactions class="mt-1.5" opId={reply.id} reactions={reply.reactions} />
           </div>
-        </div>
-      ))}
+        );
+      })}
 
       {isReadonly.value ? null : replying ? (
         <div class="flex gap-2 mt-1">
@@ -577,6 +611,7 @@ export function AnnotationDetail({ item, onScrollTo }: { item: AnnotationItem; o
   const { op } = item;
   const annotation = isAnnotationOp(op) ? op : null;
   const author = 'author' in op ? op.author : undefined;
+  const agent = 'assignedAgent' in op && isAgentAuthored(op) ? op.author : undefined;
   const ts = 'ts' in op ? op.ts : undefined;
   const anchor = itemAnchor(item);
 
@@ -593,10 +628,12 @@ export function AnnotationDetail({ item, onScrollTo }: { item: AnnotationItem; o
               {item.op.num}
             </div>
           ) : (
-            <Avatar name={author || '?'} color={op.color} />
+            <Avatar name={author || '?'} color={op.color} agent={agent} />
           )}
           <div class="min-w-0 flex-1">
-            <span class="text-ui text-(--ds-gray-1000) font-semibold block truncate">{author || 'Anonymous'}</span>
+            <span class="text-ui text-(--ds-gray-1000) font-semibold block truncate">
+              {agent ? agentLabel(agent) : author || 'Anonymous'}
+            </span>
             {ts !== undefined && <span class="text-meta text-(--ds-gray-900) block">{stamp(ts)}</span>}
           </div>
           <button
@@ -627,6 +664,7 @@ export function AnnotationDetail({ item, onScrollTo }: { item: AnnotationItem; o
               class="px-4 py-3 border-b border-(--ds-gray-alpha-400)"
             />
             <PriorityRow op={annotation} />
+            <ScopeRow op={annotation} />
             <FileRow op={{ id: annotation.id, x: anchor.x, y: anchor.y }} />
           </>
         ))}

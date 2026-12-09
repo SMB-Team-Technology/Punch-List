@@ -1,31 +1,26 @@
 import { CommentPinCard } from '@ext/components/CommentPinCard';
 import { threadCard } from '@ext/components/ThreadCard';
+import { movePin } from '@ext/lib/ops';
 import { fileUrl, uploadFile } from '@ext/lib/share';
 import type { CommentOp } from '@ext/lib/types';
 import { canReply } from '@marklayer/types/ops';
 import { cn } from '@marklayer/ui/cn';
-import { cardFlip, resolveAnchors } from './iframeOverlay';
+import { pointAt } from './anchor-jobs';
+import { cardFlip, frameViewport } from './iframeOverlay';
+import { viewerLink } from './viewer/viewerLink';
 import { openAnnotation } from './viewer-actions';
-import { compactChrome, cssScale, hoverless, iframeMutationTick } from './viewer-state';
+import { compactChrome, cssScale, hoverless } from './viewer-state';
 
 interface Props {
   op: CommentOp;
   scrollY: number;
-  /** Iframe contentDocument so element selectors resolve against the proxied page. */
-  frameDoc?: Document | null;
+  /** A dragged pin re-anchors in the viewer's frame; without one (the landing) pins stay put. */
+  movable?: boolean;
 }
 
-export function WebCommentPin({ op, scrollY, frameDoc }: Props) {
-  // Subscribe to iframe DOM mutations so we re-resolve the anchor when the
-  // proxied page lazy-loads or reflows. No-op for ops without a target.
-  iframeMutationTick.value;
-  const {
-    x: docX,
-    y: docY,
-    strategy,
-  } = frameDoc
-    ? resolveAnchors({ target: op.target, pdf: op.pdf, docX: op.x, docY: op.y, doc: frameDoc })
-    : { x: op.x, y: op.y, strategy: null };
+export function WebCommentPin({ op, scrollY, movable = false }: Props) {
+  // The frame agent keeps this current through reflows; until it answers, the stored point holds.
+  const { x: docX, y: docY, strategy } = pointAt({ resolved: viewerLink.resolved.value, id: op.id, at: op });
   const left = docX;
   const top = docY - scrollY;
   const { flipH, flipV } = cardFlip({ x: left, y: top, reach: { x: 320, y: 400 } });
@@ -53,6 +48,19 @@ export function WebCommentPin({ op, scrollY, frameDoc }: Props) {
               // The overlay under the pin places a new comment on a tap.
               e.stopPropagation();
               openAnnotation(op.id);
+            }
+          : undefined
+      }
+      move={
+        movable
+          ? {
+              scale: cssScale.value,
+              drop: async (d) => {
+                const to = { x: docX + d.x, y: docY + d.y };
+                // An empty spot binds to the body rather than losing the anchor.
+                const anchors = await viewerLink.pick({ key: `move:${op.id}`, ...to, orBody: true });
+                if (anchors) movePin({ opId: op.id, to, anchors, captureViewport: frameViewport() });
+              },
             }
           : undefined
       }
